@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -63,6 +63,9 @@ jobs:
       - name: Test the generated catalog in Rust
         if: steps.plan.outputs.version
         run: cargo test --locked -p solidparts
+      - name: Test catalog panel events and parametric insertion through MCP
+        if: steps.plan.outputs.version
+        run: python3 tools/mcp_smoke.py
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.version
         with:

@@ -8,8 +8,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 URL = "https://github.com/defencore/solidparts-plugin"
+COMMANDS = [
+    "appearance.assign", "browser.visibility", "component.activate.parent", "component.create",
+    "component.insert_design", "component.list", "component.metadata.set", "config.configure", "config.rule",
+    "config.rules", "material.assign", "material.create", "material.list", "occurrence.copy",
+    "occurrence.move", "parameters.add", "parameters.complete", "timeline.add", "view.fit",
+]
 MAC_CLI = "/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli"
 
 
@@ -31,8 +38,27 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
+def install(host, source):
+    def request(**options):
+        args = json.dumps({**source, **options})
+        return json.loads(run_cli(*host, "exec", "plugin.install", args,
+                                  text=True, stdout=subprocess.PIPE).stdout)
+
+    info = request(dry_run=True)
+    grants = info["permissions"]
+    check(info["id"] == "solidparts" and sorted(info["commands"]) == sorted(COMMANDS)
+          and grants["command_groups"] == ["file"] and not any(
+              grants[key] for key in ("net", "clock", "files", "input_folder")
+          ), "Unexpected plugin identity or permissions")
+    package = request(approval=info["approval"], archive=info["archive"],
+                      approve={"command_groups": ["file"]})
+    check(package["installed"], "Plugin was not installed")
+    print(f'Installed SolidParts {info["version"]} with SHA-256 {info["archive"]}')
+    return info, package
+
+
 def verify(source, cli):
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, SOLIDCRAFT_SETTINGS_DIR=folder):
         root = Path(folder)
         host = [cli, "--plugins-dir", str(root / "plugins"), "--keep-plugin-approvals"]
 
@@ -40,26 +66,17 @@ def verify(source, cli):
             result = run_cli(*host, *args, input=script, text=True, stdout=subprocess.PIPE)
             return json.loads(result.stdout)
 
-        def install(**options):
-            return execute("exec", "plugin.install", json.dumps({**source, **options}))
+        info, package = install(host, source)
 
-        info = install(dry_run=True)
-        grants = info["permissions"]
-        check(info["id"] == "solidparts" and info["commands"] == ["component.insert_design", "view.fit"]
-              and grants["command_groups"] == ["file"] and not any(
-                  grants[key] for key in ("net", "clock", "files", "input_folder")
-              ), "Unexpected plugin identity or permissions")
-        package = install(approval=info["approval"], archive=info["archive"],
-                          approve={"command_groups": ["file"]})
-        check(package["installed"], "Plugin was not installed")
-        print(f'Installed SolidParts {info["version"]} with SHA-256 {info["archive"]}')
+        def insert(part, size, **options):
+            return {"command": "plugin.run", "params": {
+                "entry": "insert", "path": package["folder"], "approval": info["approval"],
+                "params": {"part": part, "size": size, **options},
+            }}
+
         model = root / "test.sc"
         steps = [
-            {"command": "plugin.run", "params": {
-                "entry": "insert", "path": package["folder"], "approval": info["approval"],
-                "params": {"part": "flat-washer", "size": "m6",
-                           "position": True, "x": 20, "y": 5, "z": 3},
-            }},
+            insert("flat-washer", "m6", position=True, x=20, y=5, z=3),
             {"command": "inspect.measure"},
             {"command": "edit.undo"},
             {"command": "inspect.measure"},
@@ -68,6 +85,21 @@ def verify(source, cli):
         ]
         replies = execute("run", "-", "--results", "--save", str(model), script=json.dumps(steps))
         check(replies[3]["body_count"] == 0, "Undo did not remove the washer")
+        first = replies[0]["result"]
+        height = first["parameters"]["Height"]
+        check(first["editable"] and first["features"] and height, "Missing editable washer history")
+        # Insert the same size in the same project. Edit that copy without changing the first.
+        duplicate = insert("flat-washer", "m6")
+        pair = root / "pair.sc"
+        second = execute("run", "-", "--in", str(model), "--results", "--save", str(pair),
+                         script=json.dumps([duplicate]))[0]["result"]
+        second_height = second["parameters"]["Height"]
+        check(height != second_height, "Duplicate washers share a parameter")
+        gear = root / "gear.sc"
+        inserted, original = execute("run", "-", "--results", "--save", str(gear),
+                                     script=json.dumps([insert("spur-gear", "z20"),
+                                                        {"command": "inspect.measure"}]))
+        teeth = inserted["result"]["parameters"]["Teeth"]
         # Reopen without access to the plugin or the original downloaded files.
         host[2] = str(root / "empty")
         for result in [replies[1], replies[5], execute("eval", str(model))]:
@@ -78,7 +110,18 @@ def verify(source, cli):
             check(body["closed"] and all(isclose(a, b, abs_tol=1e-6)
                                          for a, b in zip(bounds, expected, strict=True)),
                   f"Unexpected washer dimensions or placement: {bounds}")
-        print("Verified insertion, dimensions, undo, redo and reopening without the plugin.")
+        edited = execute("eval", str(pair), "--param", f"{second_height}=2 mm")
+        check(edited["body_count"] == 2, "Missing duplicate washer")
+        boxes = sorted((b["bbox"] for b in edited["bodies"]), key=lambda box: box["min"][0])
+        for box, expected in zip(boxes, (2, 1.6), strict=True):
+            actual = box["max"][2] - box["min"][2]
+            check(isclose(actual, expected, abs_tol=1e-6), f"Incorrect washer height: {actual}")
+        # Changing tooth count requires a different profile, driven by configuration rules.
+        updated = execute("eval", str(gear), "--param", f"{teeth}=24")
+        check(updated["body_count"] == 1 and updated["bodies"][0]["closed"] and
+              updated["bodies"][0]["bbox"]["max"][0] > original["bodies"][0]["bbox"]["max"][0],
+              "Changing Teeth did not rebuild the gear")
+        print("Verified dimensions, undo, redo, independent edits and gear rules after reopening without the plugin.")
 
 
 if __name__ == "__main__":

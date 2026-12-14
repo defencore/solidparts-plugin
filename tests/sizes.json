@@ -1,0 +1,5 @@
+{
+  "entry": "sizes",
+  "params": {"part": "flat-washer", "query": "m6"},
+  "expect": {"reply": {"result": {"part": "flat-washer", "total": 1}}}
+}

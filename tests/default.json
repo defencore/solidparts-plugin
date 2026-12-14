@@ -1,5 +1,5 @@
 {
   "entry": "insert",
   "params": {},
-  "expect": {"reply": {"result": {"mode": "model", "component": 1}}}
+  "expect": {"reply": {"result": {"editable": true, "mode": "model", "component": 1}}}
 }

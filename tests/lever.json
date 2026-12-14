@@ -1,5 +1,5 @@
 {
   "entry": "insert",
   "params": {"category": "mechanisms", "part": "pivot-lever", "size": "80mm"},
-  "expect": {"reply": {"result": {"part": "pivot-lever", "size": "80mm"}}}
+  "expect": {"reply": {"result": {"editable": true, "part": "pivot-lever", "size": "80mm"}}}
 }

@@ -1,0 +1,5 @@
+{
+  "entry": "search",
+  "params": {"query": "socket-head-cap"},
+  "expect": {"reply": {"result": {"total": 1}}}
+}

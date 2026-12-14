@@ -1,0 +1,5 @@
+{
+  "entry": "browse",
+  "params": {},
+  "expect": {"reply": {"result": {"panel": "catalog"}}}
+}

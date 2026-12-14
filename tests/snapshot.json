@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "flat-washer", "size": "m6", "method": "snapshot"},
+  "expect": {"reply": {"result": {"editable": false, "part": "flat-washer"}}}
+}

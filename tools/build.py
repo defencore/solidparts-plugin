@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from functools import lru_cache
 from pathlib import Path
 import re
 import shutil
@@ -9,8 +10,11 @@ import subprocess
 import sys
 import zipfile
 
+import zstandard
 from PIL import Image
 
+import panel
+import search
 import smoke
 from catalog import SITE_URL
 
@@ -48,6 +52,42 @@ def summary(values):
     return " · ".join(f"{k} {v}" for k, v in values.items())
 
 
+def classify_models(items):
+    # Only replay designs that can be represented in the host component tree.
+    data = (BUILD / "models.bin").read_bytes()
+
+    @lru_cache(maxsize=4)
+    def block(start, length):
+        return zstandard.ZstdDecompressor().decompress(data[start:start + length])
+
+    def editable(doc):
+        if doc.get("links") or not doc.get("params") or doc.get("units") != "mm":
+            return False
+        for rule in doc.get("configs", {}).get("rules", []):
+            if (rule["condition"]["type"] not in ("always", "parameter")
+                    or rule["effect"]["type"] not in ("allow_parameter_values", "drive_suppression")):
+                return False
+        parts = doc.get("components", [])
+        placements = doc.get("occurrences", [])
+        parents = {p["id"]: p["parent"] for p in parts}
+        return (set(parents) == {o["component"] for o in placements}
+                and all(parents[o["component"]] == o["parent"] for o in placements))
+
+    for item in items:
+        for variant in item["variants"]:
+            variant["editable_modes"] = []
+            variant["assembly_modes"] = []
+            for mode, key in (("model", "model"), ("kit", "kitModel"), ("tool", "seatModel")):
+                if not variant.get(key):
+                    continue
+                start, length, pos, size = variant[key]
+                doc = json.loads(block(start, length)[pos:pos + size])
+                if doc.get("assembly"):
+                    variant["assembly_modes"].append(mode)
+                if editable(doc):
+                    variant["editable_modes"].append(mode)
+
+
 def make_index(items):
     # The dialog hook gets 10M instructions per interaction. Decode only one
     # family's menu and one size record, even for catalogs with thousands of sizes.
@@ -70,6 +110,9 @@ def make_index(items):
                 "model": variant["model"],
                 "kit": variant.get("kitModel"),
                 "tool": variant.get("seatModel"),
+                "editable_modes": variant["editable_modes"],
+                "assembly_modes": variant["assembly_modes"],
+                "source_url": f'{SITE_URL}#part={item["id"]}&size={variant["id"]}',
             })
         index[item["id"]] = store({
             "description": item["description"],
@@ -109,7 +152,8 @@ def menu(catalog):
         return choice(mode, label, **{"x-solidcraft-when": {"field": "part", "in": ids}})
 
     properties = {
-        "category": field("Category", default="all", oneOf=categories),
+        "category": field("Category", default="all", oneOf=categories,
+                          **{"x-solidcraft-section": "Catalog"}),
         "part": field("Component", oneOf=parts, default=parts[0]["const"],
                       description="Search the picture grid by name or standard.",
                       **{"x-solidcraft-help": SITE_URL}),
@@ -119,9 +163,14 @@ def menu(catalog):
             tool_choice("kit", "kitModel", "Component with mounting tool"),
             tool_choice("tool", "seatModel", "Mounting tool only"),
         ]),
+        "method": field("Geometry", default="auto", oneOf=[
+            choice("auto", "Editable when available"),
+            choice("snapshot", "Fixed geometry"),
+        ], description="Keep native dimensions and features. Assemblies retain their placed components."),
         "details": field("Show specifications", "boolean", default=False),
         "position": field("Set placement", "boolean", default=False,
-                          description="Position relative to the active component’s origin."),
+                          description="Position relative to the active component’s origin.",
+                          **{"x-solidcraft-section": "Placement"}),
     }
     placement = {"x-solidcraft-visible-when": {"field": "position", "eq": True}}
     for axis in ("x", "y", "z"):
@@ -134,6 +183,8 @@ def menu(catalog):
     return {
         "type": "object", "additionalProperties": False,
         "x-solidcraft-icon": "solidparts.svg",
+        "title": "SolidParts",
+        "x-solidcraft-sections": "collapsible",
         "x-solidcraft-submit-label": "Insert component",
         "x-solidcraft-field-order": "declared",
         # SolidCraft strips the file command group from all viewport previews.
@@ -151,16 +202,17 @@ def manifest(catalog, version):
         "min_host_version": "0.63.0",
         "description": f"Browse {parts} component families and {sizes_count} sizes. Insert native parts and assemblies into your design, even offline.",
         "updates": {"github": "defencore/solidparts-plugin"},
-        "capabilities": ["commands@0.2", "dialog@0.1"],
+        "capabilities": ["commands@0.2", "dialog@0.1", "forms@0.1", "ui@0.1"],
         "runtime": {
             "module": "solidparts.wasm",
-            "commands": ["component.insert_design", "view.fit"],
+            "commands": smoke.COMMANDS,
             "permissions": {"command_groups": ["file"]},
-            "entries": [{
+            "ui": panel.layout(),
+            "entries": [*panel.entries(), {
                 "name": "insert", "effect": "edit", "dialog_hook": True,
-                "slots": [{"kind": "ribbon", "name": "Model", "label": "SolidParts"}],
+                "slots": [{"kind": "ribbon", "name": "Model", "label": "Insert part"}],
                 "input_schema": menu(catalog),
-            }],
+            }, *search.entries()],
             "limits": {"fuel": 2000000000, "memory_mib": 64, "deadline_ms": 5000},
         },
     }
@@ -175,7 +227,9 @@ def build(version, cli):
     if PACKAGE.exists():
         shutil.rmtree(PACKAGE)
     (PACKAGE / "pictures").mkdir(parents=True)
+    classify_models(catalog["items"])
     make_index(catalog["items"])
+    search.build_index(catalog, BUILD)
     (PACKAGE / "plugin.json").write_bytes(compact(manifest(catalog, version)))
     shutil.copyfile(ROOT / "assets/solidparts.svg", PACKAGE / "solidparts.svg")
     shutil.copytree(ROOT / "tests", PACKAGE / "tests")

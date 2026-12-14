@@ -5,9 +5,16 @@ use craft::plugin::types::{FieldFailure, PluginError};
 use serde_json::{json, Value};
 
 wit_bindgen::generate!({
-    world: "command-dialog-plugin",
+    world: "panel-dialog-plugin",
     path: "wit",
 });
+
+mod editable;
+mod looks;
+mod panel;
+mod search;
+#[cfg(target_arch = "wasm32")]
+use search::{search, sizes};
 
 const INDEX: &str = include_str!("../build/index.json");
 const RECORDS: &[u8] = include_bytes!("../build/records.bin");
@@ -85,6 +92,17 @@ fn dialog(params: &Value) -> Result<Value> {
         .filter(|key| !selected[*key].is_null())
         .collect();
     fields["mode"] = json!({"choices": modes, "visible": modes.len() > 1});
+    let mode = params["mode"].as_str().unwrap_or("model");
+    let hint = if params["method"] == "snapshot" {
+        "Fixed geometry. Original parameters will not be included."
+    } else if !has_mode(&selected["editable_modes"], mode) {
+        "Fixed geometry only. Open the original .sc on SolidParts for its full history."
+    } else if has_mode(&selected["assembly_modes"], mode) {
+        "Editable dimensions and placed components. Open the original .sc on SolidParts for joints and motion."
+    } else {
+        "Edit dimensions after insertion in Parameters. Each copy has independent values."
+    };
+    fields["method"] = json!({"hint": hint});
     if params["details"] == true {
         let specs = selected["specs"].as_str().unwrap_or_default();
         let fit = selected["fit"].as_str().unwrap_or_default();
@@ -96,6 +114,16 @@ fn dialog(params: &Value) -> Result<Value> {
         fields["details"] = json!({"hint": hint});
     }
     Ok(fields)
+}
+
+fn has_mode(list: &Value, mode: &str) -> bool {
+    list.as_array()
+        .is_some_and(|modes| modes.iter().any(|m| m == mode))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn command(id: &str, args: &Value) -> Result<Value> {
+    parse(&craft::plugin::commands::run(id, &args.to_string())?)
 }
 
 fn document(location: &Value) -> Result<String> {
@@ -150,19 +178,23 @@ fn insert(params: &Value) -> Result<Value> {
         return Err(invalid("mode", "No matching mounting tool for this size."));
     }
     let name = format!("{}{suffix}", selected["name"].as_str().ok_or_else(damaged)?);
-    let mut args = json!({"name": name, "structure": true});
-    args["document"] = Value::String(document(&selected[mode])?);
-    placement(params, &mut args);
-    let reply = parse(&craft::plugin::commands::run(
-        "component.insert_design",
-        &args.to_string(),
-    )?)?;
+    let raw = document(&selected[mode])?;
+    let editable = params["method"] != "snapshot" && has_mode(&selected["editable_modes"], mode);
+    let reply = if editable {
+        editable::insert(&mut parse(&raw)?, &name, params)?
+    } else {
+        let mut args = json!({"name": name, "structure": true, "document": raw});
+        placement(params, &mut args);
+        command("component.insert_design", &args)?
+    };
     if params["fit"] != false {
         craft::plugin::commands::run("view.fit", "{}")?;
     }
     Ok(json!({
         "part": params["part"], "size": size, "mode": mode,
-        "component": reply["component"], "name": reply["name"],
+        "source_url": selected["source_url"], "assembly": has_mode(&selected["assembly_modes"], mode),
+        "component": reply["component"], "name": reply["name"], "occurrence": reply["occurrence"],
+        "editable": editable, "parameters": reply["parameters"], "features": reply["features"],
         "bodies": reply["created_bodies"], "warnings": reply["warnings"]
     }))
 }
@@ -177,10 +209,14 @@ impl exports::craft::plugin::dialog_provider::Guest for SolidParts {
 #[cfg(target_arch = "wasm32")]
 impl exports::craft::plugin::entry::Guest for SolidParts {
     fn execute(entry: String, params: String) -> Result<String> {
-        match entry.as_str() {
-            "insert" => Ok(insert(&parse(&params)?)?.to_string()),
-            _ => Err(invalid("entry", "Choose Insert.")),
-        }
+        let params = parse(&params)?;
+        let result = match entry.as_str() {
+            "insert" => insert(&params),
+            "search" => search(&params),
+            "sizes" => sizes(&params),
+            other => panel::run(other, &params),
+        }?;
+        Ok(result.to_string())
     }
 }
 
