@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "ball-bearing", "size": "608", "mode": "kit"},
+  "expect": {"error": "invalid_input"}
+}

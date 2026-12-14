@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {},
+  "expect": {"reply": {"result": {"mode": "model", "component": 1}}}
+}

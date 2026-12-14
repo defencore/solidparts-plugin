@@ -1,0 +1,90 @@
+name: SolidParts for SolidCraft
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Publish a new patch even when the catalog and source are unchanged
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serialize version selection, testing and publication for the same branch.
+concurrency:
+  group: solidparts-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/catalog.py --index-only
+      - name: Choose a version or skip an unchanged catalog
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || 'false' }}
+        run: python3 tools/release.py plan >> "$GITHUB_OUTPUT"
+      - name: Install the compiler and SolidCraft CLI
+        if: steps.plan.outputs.version
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.93.1
+          python3 -m pip install Pillow zstandard solidcraft==0.63.0
+          solidcraft --version
+      - name: Build the plugin and run the host tests
+        if: steps.plan.outputs.version
+        env:
+          SOLIDCRAFT_CLI: solidcraft
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          python3 -m unittest discover -s tools -p 'test_*.py'
+          python3 tools/build.py --version "$VERSION"
+          cargo test --locked -p solidparts
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.version
+        with:
+          name: tested-plugin
+          path: |
+            dist/solidparts.zip
+            build/catalog.sha256
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: needs.build.outputs.version && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-plugin
+      - name: Verify the draft package and publish the stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          FORCE: ${{ inputs.force || 'false' }}
+        run: python3 tools/release.py publish

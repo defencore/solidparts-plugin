@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"category": "sealing", "part": "ball-bearing"},
+  "expect": {"error": "invalid_input"}
+}

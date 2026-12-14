@@ -1,0 +1,7 @@
+/build/
+/dist/
+/target/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

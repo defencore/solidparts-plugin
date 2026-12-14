@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "planetary-gear-set", "size": "m1-s18-p18-r54", "fit": false},
+  "expect": {"reply": {"result": {"part": "planetary-gear-set", "size": "m1-s18-p18-r54"}}}
+}

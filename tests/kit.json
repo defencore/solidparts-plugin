@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "socket-head-cap", "size": "m6-30", "mode": "kit"},
+  "expect": {"reply": {"result": {"mode": "kit", "size": "m6-30"}}}
+}
