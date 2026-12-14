@@ -12,6 +12,7 @@ import zipfile
 from PIL import Image
 
 import smoke
+from catalog import SITE_URL
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -111,7 +112,7 @@ def menu(catalog):
         "category": field("Category", default="all", oneOf=categories),
         "part": field("Component", oneOf=parts, default=parts[0]["const"],
                       description="Search the picture grid by name or standard.",
-                      **{"x-solidcraft-help": "https://solidparts.defencore.com/"}),
+                      **{"x-solidcraft-help": SITE_URL}),
         "size": field("Size", **{"x-solidcraft-choices": "hook"}),
         "mode": field("Insert", default="model", oneOf=[
             choice("model", "Component only"),

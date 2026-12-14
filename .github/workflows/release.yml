@@ -49,14 +49,20 @@ jobs:
           rustup default 1.93.1
           python3 -m pip install Pillow zstandard solidcraft==0.63.0
           solidcraft --version
-      - name: Build the plugin and run the host tests
+      - name: Test the catalog and release tools
+        if: steps.plan.outputs.version
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - name: Download and validate the published catalog
+        if: steps.plan.outputs.version
+        run: python3 tools/catalog.py
+      - name: Build and test the plugin in SolidCraft
         if: steps.plan.outputs.version
         env:
           VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          python3 -m unittest discover -s tools -p 'test_*.py'
-          python3 tools/build.py --version "$VERSION"
-          cargo test --locked -p solidparts
+        run: python3 tools/build.py --reuse --version "$VERSION"
+      - name: Test the generated catalog in Rust
+        if: steps.plan.outputs.version
+        run: cargo test --locked -p solidparts
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.version
         with:

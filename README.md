@@ -1,6 +1,6 @@
 # SolidParts for SolidCraft
 
-Browse [SolidParts](https://solidparts.defencore.com/) in SolidCraft and insert a component into the active design. The plugin includes native parts, assemblies, mounting tools and the catalog's original product renders. The entire library works offline after installation.
+Browse [SolidParts](https://solidparts.io/) in SolidCraft and insert a component into the active design. The plugin includes native parts, assemblies, mounting tools and the catalog's original product renders. The entire library works offline after installation.
 
 ## Install
 
@@ -23,7 +23,7 @@ If your edition does not offer URL installation, download **solidparts.zip** fro
 5. To place the component away from the active component's origin, turn on **Set placement**. Enter offsets and an optional rotation about X, Y or Z. Turn off **Fit view after insert** to keep the current camera.
 6. Choose **Insert component**. One Undo removes the entire insertion.
 
-Each insertion embeds the selected geometry, retaining the source assembly hierarchy. A saved design reopens without the plugin. Installing a catalog update leaves previously inserted components alone. To customize the original model's feature history, download its editable `.sc` from [SolidParts](https://solidparts.defencore.com/). Check nominal dimensions and tolerances before manufacture.
+Each insertion embeds the selected geometry, retaining the source assembly hierarchy. A saved design reopens without the plugin. Installing a catalog update leaves previously inserted components alone. To customize the original model's feature history, download its editable `.sc` from [SolidParts](https://solidparts.io/). Check nominal dimensions and tolerances before manufacture.
 
 ### Permissions and previews
 
@@ -31,9 +31,9 @@ SolidCraft groups its native `component.insert_design` command under **File**. T
 
 ## Catalog updates
 
-GitHub Actions checks the [published catalog](https://solidparts.defencore.com/data/catalog.json) every six hours. Changes to that index or to the plugin source trigger a tested, versioned release. Each package contains a complete snapshot. The plugin never contacts a server from inside a design.
+GitHub Actions checks the [published catalog](https://solidparts.io/data/catalog.json) every six hours. Changes to that index or to the plugin source trigger a tested, versioned release. Each package contains a complete snapshot. The plugin never contacts a server from inside a design.
 
-Keep SolidCraft's update checks enabled. When a new version appears in **Settings → Plugins**, choose **Update** and review the package. SolidCraft checks GitHub at startup and daily when enabled. An update requires confirmation. The [website](https://solidparts.defencore.com/) can have newer items between releases.
+Keep SolidCraft's update checks enabled. When a new version appears in **Settings → Plugins**, choose **Update** and review the package. SolidCraft checks GitHub at startup and daily when enabled. An update requires confirmation. The [website](https://solidparts.io/) can have newer items between releases.
 
 ## Develop and test
 

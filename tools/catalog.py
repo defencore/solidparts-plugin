@@ -14,7 +14,8 @@ import time
 from urllib.parse import quote
 import zipfile
 
-HOST = "solidparts.defencore.com"
+HOST = "solidparts.io"
+SITE_URL = f"https://{HOST}/"
 INDEX = "data/catalog.json"
 MODELS = ("model", "kitModel", "seatModel")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")

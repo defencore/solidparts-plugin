@@ -9,6 +9,8 @@ import subprocess
 import sys
 import zipfile
 
+from catalog import SITE_URL
+
 
 ARCHIVE = Path("dist/solidparts.zip")
 
@@ -90,7 +92,7 @@ def publish(version, marker):
         "body": (
             "In SolidCraft, open **Settings → Plugins → Install Plugin from URL** "
             f"and enter `https://github.com/{repo}`.\n\n"
-            f"Browse the [SolidParts catalog](https://solidparts.defencore.com/).\n\n"
+            f"Browse the [SolidParts catalog]({SITE_URL}).\n\n"
             f"**{ARCHIVE.name}** SHA-256 `{digest}`\n\n{marker}"
         ),
     })
