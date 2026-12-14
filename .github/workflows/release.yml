@@ -52,7 +52,6 @@ jobs:
       - name: Build the plugin and run the host tests
         if: steps.plan.outputs.version
         env:
-          SOLIDCRAFT_CLI: solidcraft
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
           python3 -m unittest discover -s tools -p 'test_*.py'

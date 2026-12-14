@@ -181,8 +181,8 @@ def build(version, cli):
     run("cargo", "build", "--locked", "--release", "--target", TARGET, "-p", "solidparts")
     run("cargo", "run", "--locked", "-q", "-p", "solidparts-pack", "--",
         ROOT / "target" / TARGET / "release/solidparts.wasm", PACKAGE / "solidparts.wasm")
-    run(cli, "plugin", "check", PACKAGE)
-    run(cli, "plugin", "test", PACKAGE, "--require-cases")
+    smoke.run_cli(cli, "plugin", "check", PACKAGE, cwd=ROOT)
+    smoke.run_cli(cli, "plugin", "test", PACKAGE, "--require-cases", cwd=ROOT)
     ARCHIVE.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(ARCHIVE, "w") as archive:
         for path in sorted(PACKAGE.rglob("*")):
@@ -190,7 +190,7 @@ def build(version, cli):
             if path.is_file() and relative.parts[0] != "tests":
                 info = zipfile.ZipInfo(relative.as_posix())
                 archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-    run(cli, "plugin", "check", ARCHIVE)
+    smoke.run_cli(cli, "plugin", "check", ARCHIVE, cwd=ROOT)
     smoke.verify({"path": str(ARCHIVE)}, cli)
     print(f"Verified {ARCHIVE} ({ARCHIVE.stat().st_size:,} bytes)")
 

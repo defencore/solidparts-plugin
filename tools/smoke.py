@@ -18,6 +18,14 @@ def cli_path():
             or (MAC_CLI if Path(MAC_CLI).is_file() else "solidcraft"))
 
 
+def run_cli(*args, **options):
+    # cli_path() already used the override. The PyPI launcher would otherwise
+    # exec itself when SOLIDCRAFT_CLI points to the launcher.
+    env = os.environ.copy()
+    env.pop("SOLIDCRAFT_CLI", None)
+    return subprocess.run(args, env=env, check=True, timeout=180, **options)
+
+
 def check(ok, message):
     if not ok:
         raise RuntimeError(message)
@@ -29,8 +37,7 @@ def verify(source, cli):
         host = [cli, "--plugins-dir", str(root / "plugins"), "--keep-plugin-approvals"]
 
         def execute(*args, script=None):
-            result = subprocess.run([*host, *args], input=script, text=True,
-                                    stdout=subprocess.PIPE, check=True)
+            result = run_cli(*host, *args, input=script, text=True, stdout=subprocess.PIPE)
             return json.loads(result.stdout)
 
         def install(**options):
