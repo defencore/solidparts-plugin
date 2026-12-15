@@ -6,6 +6,7 @@ import hashlib
 from http.client import HTTPException, HTTPSConnection
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -24,6 +25,10 @@ CHUNK = 2 * MIB
 connections = threading.local()
 
 
+class CatalogChanged(ValueError):
+    """The site switched revisions while we were fetching its files."""
+
+
 def check(ok, message):
     if not ok:
         raise ValueError(message)
@@ -38,7 +43,8 @@ def download(path, limit):
         try:
             client.request("GET", "/" + quote(path), headers={"Cache-Control": "no-cache"})
             with client.getresponse() as response:
-                if response.status == 429 or response.status >= 500:
+                # Newly deployed assets may briefly be missing at a CDN edge.
+                if response.status in (404, 429) or response.status >= 500:
                     raise OSError(f"HTTP {response.status}")
                 check(response.status == 200, f"{path}: HTTP {response.status}")
                 data = response.read(limit + 1)
@@ -199,7 +205,8 @@ def build(site, out, index_only=False, cache=None):
                 total += len(raw)
                 check(total <= 256 * MIB, "Catalog assets exceed the build size limit")
                 assets[path] = raw
-        check(read(site, INDEX, 16 * MIB) == source, "The catalog changed during the build. Retry.")
+        if read(site, INDEX, 16 * MIB) != source:
+            raise CatalogChanged("The catalog changed during the build. Retry.")
         images = out / "images"
         images.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out) as staging:
@@ -216,6 +223,19 @@ def build(site, out, index_only=False, cache=None):
     print(digest)
 
 
+def build_remote(out, cache=None):
+    # Pages can publish a new catalog while the release job is downloading.
+    # Restart from the index so the package never mixes two revisions.
+    for attempt in range(3):
+        try:
+            return build(None, out, cache=cache)
+        except (CatalogChanged, OSError) as exc:
+            if attempt == 2:
+                raise
+            print(f"{exc} Retrying the catalog download.", flush=True)
+            time.sleep(10 * (attempt + 1))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, help="Read from a local copy of the built website")
@@ -223,4 +243,13 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, help="Reuse asset downloads by catalog digest")
     parser.add_argument("--index-only", action="store_true", help="Only write the source digest")
     args = parser.parse_args()
-    build(args.site, args.out, args.index_only, args.cache)
+    try:
+        if args.site is None and not args.index_only:
+            build_remote(args.out, args.cache)
+        else:
+            build(args.site, args.out, args.index_only, args.cache)
+    except Exception as exc:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            message = str(exc).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=Catalog download::{message}", flush=True)
+        raise

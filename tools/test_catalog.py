@@ -123,6 +123,32 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse((self.out / "catalog.sha256").exists())
 
     @patch("catalog.time.sleep")
+    def test_release_restarts_with_the_new_index(self, sleep):
+        index = self.index.read_bytes()
+        responses = iter([index, index + b" ", index + b" ", index + b" "])
+
+        def fetch(path, limit):
+            return next(responses) if path == catalog.INDEX else (self.site / path).read_bytes()
+
+        with patch.object(catalog, "download", side_effect=fetch):
+            catalog.build_remote(self.out)
+        sleep.assert_called_once()
+        self.assertEqual((self.out / "catalog.sha256").read_text().strip(),
+                         hashlib.sha256(index + b" ").hexdigest())
+
+    @patch("catalog.time.sleep")
+    def test_release_stops_on_bad_data_or_repeated_changes(self, sleep):
+        with patch.object(catalog, "build", side_effect=ValueError("Invalid file")) as build:
+            with self.assertRaisesRegex(ValueError, "Invalid file"):
+                catalog.build_remote(self.out)
+            build.assert_called_once()
+        with patch.object(catalog, "build", side_effect=catalog.CatalogChanged()) as build:
+            with self.assertRaises(catalog.CatalogChanged):
+                catalog.build_remote(self.out)
+            self.assertEqual(build.call_count, 3)
+            self.assertEqual(sleep.call_count, 2)
+
+    @patch("catalog.time.sleep")
     @patch("catalog.HTTPSConnection")
     def test_retry_temporary_errors_and_refuse_redirects(self, connection, sleep):
         with patch("catalog.connections", catalog.threading.local()):
