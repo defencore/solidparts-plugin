@@ -24,14 +24,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertRegex(listing["version"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(set(listing["permissions"]), {"files:read", "commands:file", "settings"})
         self.assertTrue(4 <= len(listing["summary"]) <= 160)
-        self.assertTrue(Path(listing["description"]).is_file())
-        self.assertEqual([f["role"] for f in listing["files"]], ["package", "image"])
-        cover = Path(listing["files"][1]["path"])
-        self.assertLess(cover.stat().st_size, 10_000_000)
-        with Image.open(cover) as image:
-            self.assertEqual(image.format, "PNG")
-            self.assertEqual(image.width * 3, image.height * 4)
-            image.verify()
+        readme = Path(listing["description"]).read_text(encoding="utf-8")
+        package, cover, *screenshots = listing["files"]
+        self.assertEqual(package, {"asset": "solidparts.zip", "role": "package"})
+        self.assertGreaterEqual(len(screenshots), 2)
+        seen = set()
+        for entry in [cover, *screenshots]:
+            self.assertEqual(entry["role"], "image")
+            path = Path(entry["path"])
+            self.assertLess(path.stat().st_size, 10_000_000)
+            digest = hashlib.sha256(path.read_bytes()).digest()
+            self.assertNotIn(digest, seen)
+            seen.add(digest)
+            with Image.open(path) as image:
+                self.assertEqual(image.format, "PNG")
+                if entry == cover:
+                    self.assertEqual(image.width * 3, image.height * 4)
+                else:
+                    self.assertIn(f"]({path.as_posix()})", readme)
+                image.verify()
 
     @patch("release.github")
     def test_workshop_tracks_the_tag_without_overwriting_a_newer_main(self, api):

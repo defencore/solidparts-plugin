@@ -1,0 +1,5 @@
+{
+  "entry": "parameters",
+  "params": {"component": 1},
+  "expect": {"error": "command_failed"}
+}

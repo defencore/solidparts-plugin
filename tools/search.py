@@ -22,10 +22,15 @@ def entries():
             },
         }
 
+    category = {"type": "string", "description": "Path from solidparts.categories, e.g. mechanisms or motion/bearings. Omit for all parts."}
     return [
-        entry("search", "Find SolidParts families. Pass an item id to solidparts.sizes.", {
-            "query": {"type": "string", "description": "Name, keyword, standard or size, e.g. ISO 4762 M6x20 or 608-2RS."},
-            "category": {"type": "string", "description": "Category path, e.g. motion or motion/bearings."},
+        entry("categories", "Browse immediate subcategories and counts for the whole branch. Pass an item id as category to drill down or search.", {
+            "category": category,
+        }, []),
+        entry("search", "Find part and mechanism families. Pass an item id to solidparts.sizes.", {
+            "query": {"type": "string", "description": "Name, keyword, standard or size, e.g. Geneva drive, ISO 4762 M6x20 or 608-2RS."},
+            "category": category,
+            "assembly": {"type": "boolean", "description": "True for families classified as Assembly in the catalog, false to exclude them. For native assembly support check sizes.assembly_modes."},
         }, []),
         entry("sizes", "List size ids, dimensions and insertion modes for solidparts.insert.", {
             "part": {"type": "string", "description": "Family id from solidparts.search."},
@@ -50,5 +55,6 @@ def build_index(catalog, build):
             raw = encode(variants)
             output.write(compressor.compress(raw))
             offsets[item["id"]] = [start, output.tell(), len(raw)]
+    (build / "categories.json").write_bytes(encode({g["id"]: g["name"] for g in catalog["groups"]}))
     (build / "search.json").write_bytes(encode(families))
     (build / "sizes.json").write_bytes(encode(offsets))

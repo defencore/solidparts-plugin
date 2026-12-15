@@ -45,8 +45,6 @@ def classify_models(items):
     for item in items:
         for variant in item["variants"]:
             feed.classify(variant, load)
-    groups = {key: [[i["id"], i["group"]] for i in page] for key, page in part_pages(items).items()}
-    (BUILD / "groups.json").write_bytes(compact(groups))
     (BUILD / "menu.json").write_bytes(compact(feed.menu(items)))
 
 
@@ -71,22 +69,33 @@ def make_index(items):
             "choices": choices,
             "variants": variants,
         })
-    (BUILD / "index.json").write_bytes(compact(index))
+    # Static slices let the hook narrow just the visible page and binary-search
+    # one part without parsing the entire catalog on each keystroke. Only
+    # quoted, validated ASCII slugs and integer offsets go into the tables.
+    rows = [f"({json.dumps(key)}, {start}..{end})" for key, (start, end) in sorted(index.items())]
+    (BUILD / "index.rs").write_text("&[\n" + ",\n".join(rows) + "\n]\n")
+    pages = []
+    for key, page in part_pages(items).items():
+        groups = [f'({json.dumps(i["id"])}, {json.dumps(i["group"])})' for i in page]
+        pages.append(f'({json.dumps(key)}, &[\n' + ",\n".join(groups) + "\n])")
+    (BUILD / "groups.rs").write_text("&[\n" + ",\n".join(pages) + "\n]\n")
     (BUILD / "records.bin").write_bytes(records)
 
 
 def pictures(catalog):
     paths = {}
-    for group in covers.picture_groups(catalog):
+    # Paths repeat in every part and category choice. Keep them short so
+    # the full illustrated dialog and agent schemas fit in 128 KiB.
+    (PACKAGE / "p").mkdir(exist_ok=True)
+    for key, group in enumerate(covers.picture_groups(catalog)):
         images = [BUILD / "images" / (item["id"] + Path(item["image"]).suffix) for item in group]
-        key = group[0]["id"]
         if len(group) == 1:
-            name = f"pictures/{key}.png"
+            name = f"p/{key}.png"
             with Image.open(images[0]) as source:
                 source.thumbnail((320, 320), Image.Resampling.LANCZOS)
                 source.save(PACKAGE / name, "PNG")
         else:
-            name = covers.montage(PACKAGE, f"parts-{key}", images)
+            name = covers.montage(PACKAGE, key, images)
         for item in group:
             paths[item["id"]] = name
     return paths
@@ -196,17 +205,29 @@ def manifest(catalog, version):
     picker = menu(catalog)
     api_fields = {k: prop for k, prop in picker["properties"].items()
                   if k not in ("part", "size", "fresh", "category", "page") and not k.startswith("part_")}
-    api_fields.update(part=field("Part"), size=field("Size"), category=field("Category"))
+    api_fields.pop("details", None)
+    model = {"part": field("Family ID from solidparts.search"),
+             "size": field("Size ID from solidparts.sizes (defaults to first)"),
+             "mode": api_fields["mode"]}
+    component = {"component": field("Component ID from solidparts.insert or instances", "integer", minimum=1)}
+    changes = field("Dimension overrides", "object", minProperties=1,
+                    description="Local editable names from describe or parameters, e.g. {\"Ratio\":3.5,\"FaceWidth\":\"8 mm\"}. Use numbers in the listed units or numeric strings with units.",
+                    additionalProperties={"oneOf": [{"type": "number"}, {"type": "string"}]})
+    api_fields.update(**model, category=field("Category"), changes=changes,
+                      require_editable=field("Reject fixed geometry", "boolean", default=False))
 
-    def api(name, effect, description, fields):
+    def api(name, effect, description, fields, required=()):
         return {"name": name, "effect": effect, "host_ui": False, "input_schema": {
             "type": "object", "description": description,
-            "properties": fields, "additionalProperties": False,
+            "properties": fields, "additionalProperties": False, "required": list(required),
         }}
     return {
         "id": "solidparts", "name": "SolidParts", "version": version,
         "min_host_version": "0.63.0",
-        "description": f"Browse {parts} illustrated families and {sizes_count} sizes offline. For optional sync, choose a dedicated SolidParts folder.",
+        "description": (f"{parts} illustrated families and {sizes_count} sizes offline. "
+                        "Search parts and mechanisms, inspect sizes and describe inputs before inserting. "
+                        "Edit via instances, parameters and configure. "
+                        "Optional sync reads a SolidParts folder."),
         "updates": {"github": "defencore/solidparts-plugin"},
         "capabilities": ["commands@0.2", "dialog@0.1", "user-storage@0.1"],
         "runtime": {
@@ -219,7 +240,14 @@ def manifest(catalog, version):
                 "name": "pick", "effect": "edit", "dialog_hook": True,
                 "slots": [{"kind": "ribbon", "name": "Model", "label": "SolidParts"}],
                 "input_schema": picker,
-            }, api("insert", "edit", "Insert a SolidParts model using part and size IDs.", api_fields),
+            }, api("describe", "read", "Inspect a size before inserting. Returns parameter defaults, units, allowed values and editability without changing the design.", model, ["part"]),
+                api("insert", "edit", "Insert a part or mechanism, optionally with changes from describe. Keep the returned component ID for configure.", api_fields, ["part"]),
+                api("instances", "read", "Find SolidParts components in the current design, including saved designs. Use their component IDs with parameters.", {
+                    "offset": field("Component offset", "integer", minimum=0, default=0),
+                    "limit": field("Components to scan", "integer", minimum=1, maximum=100, default=100),
+                }),
+                api("parameters", "read", "Read current values, units, actual names and editable inputs of one inserted component.", component, ["component"]),
+                api("configure", "edit", "Change one inserted component in a single undo step. Read parameters first. Returns rebuilt values including derived dimensions.", {**component, "changes": changes}, ["component", "changes"]),
                 api("status", "read", "Read the active catalog revision.", {}),
                 api("refresh", "edit", "Activate a checked SolidParts Sync revision from the approved folder.",
                     {"revision": field("Revision", maxLength=64)}),
@@ -248,7 +276,7 @@ def build(version, cli):
     catalog = json.loads((BUILD / "catalog.json").read_bytes())
     if PACKAGE.exists():
         shutil.rmtree(PACKAGE)
-    (PACKAGE / "pictures").mkdir(parents=True)
+    PACKAGE.mkdir(parents=True)
     classify_models(catalog["items"])
     make_index(catalog["items"])
     search.build_index(catalog, BUILD)

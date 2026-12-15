@@ -1,0 +1,5 @@
+{
+  "entry": "configure",
+  "params": {"component": 1, "changes": {"Height": "3 mm"}},
+  "expect": {"error": "command_failed"}
+}

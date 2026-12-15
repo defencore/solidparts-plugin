@@ -1,0 +1,5 @@
+{
+  "entry": "instances",
+  "params": {},
+  "expect": {"reply": {"result": {"instances": []}}}
+}

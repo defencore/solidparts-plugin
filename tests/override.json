@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "flat-washer", "size": "m6", "changes": {"Height": "2 mm"}, "require_editable": true},
+  "expect": {"reply": {"result": {"editable": true, "parameters": {"Height": "SP1_Height"}}}}
+}

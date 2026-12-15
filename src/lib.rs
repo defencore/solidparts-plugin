@@ -12,11 +12,12 @@ wit_bindgen::generate!({
 mod editable;
 mod live;
 mod looks;
+mod parameters;
 mod search;
 #[cfg(target_arch = "wasm32")]
 use search::{search, sizes};
 
-const INDEX: &str = include_str!("../build/index.json");
+const INDEX: &[(&str, std::ops::Range<usize>)] = include!("../build/index.rs");
 const RECORDS: &[u8] = include_bytes!("../build/records.bin");
 const MODELS: &[u8] = include_bytes!("../build/models.bin");
 
@@ -36,6 +37,7 @@ fn damaged() -> PluginError {
     PluginError::Unsupported("Cannot read this model. Reinstall SolidParts from GitHub.".into())
 }
 
+#[cfg(target_arch = "wasm32")]
 fn parse(text: &str) -> Result<Value> {
     serde_json::from_str(text).map_err(|_| invalid("params", "Expected a JSON object."))
 }
@@ -48,22 +50,22 @@ fn offset(number: &Value) -> Result<usize> {
 }
 
 fn record(range: &Value) -> Result<Value> {
-    let bytes = RECORDS
-        .get(offset(&range[0])?..offset(&range[1])?)
-        .ok_or_else(damaged)?;
+    read_record(offset(&range[0])?..offset(&range[1])?)
+}
+
+fn read_record(range: std::ops::Range<usize>) -> Result<Value> {
+    let bytes = RECORDS.get(range).ok_or_else(damaged)?;
     serde_json::from_slice(bytes).map_err(|_| damaged())
 }
 
 fn family(params: &Value) -> Result<Value> {
-    let index = parse(INDEX)?;
     let id = params[live::part_field(params)]
         .as_str()
         .ok_or_else(|| invalid("part", "Choose a component."))?;
-    record(
-        index
-            .get(id)
-            .ok_or_else(|| invalid("part", "Unknown component."))?,
-    )
+    let index = INDEX
+        .binary_search_by_key(&id, |(key, _)| *key)
+        .map_err(|_| invalid("part", "Unknown component."))?;
+    read_record(INDEX[index].1.clone())
 }
 
 fn variant<'a>(item: &'a Value, params: &'a Value) -> Result<(&'a str, Value)> {
@@ -90,13 +92,12 @@ fn dialog(params: &Value) -> Result<Value> {
     let (choices, selected) = if let Some(row) = state["changes"].get(key) {
         live::changed(row, &params)?
     } else {
-        let item = family(&params)?;
-        (
-            item["choices"].clone(),
-            variant(&item, &params).ok().map(|(_, v)| v),
-        )
+        let mut item = family(&params)?;
+        let selected = variant(&item, &params).ok().map(|(_, v)| v);
+        (item["choices"].take(), selected)
     };
-    fields["size"] = json!({"choices":choices, "default":choices[0]["const"]});
+    fields["size"] = json!({"default":choices[0]["const"]});
+    fields["size"]["choices"] = choices;
     let Some(selected) = selected else {
         fields["size"]["hint"] = json!("Choose a size for this part.");
         return Ok(fields);
@@ -176,7 +177,7 @@ fn placement(params: &Value, args: &mut Value) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn insert(params: &Value) -> Result<Value> {
+fn model(params: &Value, inspect: bool) -> Result<Value> {
     let state = live::active()?;
     let part = live::id(params, &state)?;
     let category = params["category"].as_str().unwrap_or("all");
@@ -215,13 +216,37 @@ fn insert(params: &Value) -> Result<Value> {
         document(&selected[mode])?
     };
     let editable = params["method"] != "snapshot" && has_mode(&selected["editable_modes"], mode);
+    let mut identity = json!({
+        "part": part, "size": size, "mode": mode, "editable": editable,
+        "assembly": has_mode(&selected["assembly_modes"], mode)
+    });
+    if inspect {
+        identity["name"] = json!(name);
+        identity["source_url"] = selected["source_url"].clone();
+        identity["specs"] = selected["specs"].clone();
+        identity["fit"] = selected["fit"].clone();
+        identity["parameters"] = json!(parameters::describe(&parse(&raw)?, editable)?);
+        return Ok(identity);
+    }
     let reply = if editable {
-        editable::insert(&mut parse(&raw)?, &name, params)?
+        let mut doc = parse(&raw)?;
+        let fields = parameters::describe(&doc, true)?;
+        let reply = editable::insert(&mut doc, &name, params)?;
+        parameters::bind(&mut identity, &fields, &reply)?;
+        reply
     } else {
+        if params["require_editable"] == true || params.get("changes").is_some() {
+            return Err(invalid("method", "This selection would insert fixed geometry. Choose an editable size and mode with method auto."));
+        }
         let mut args = json!({"name": name, "structure": true, "document": raw});
         placement(params, &mut args);
         command("component.insert_design", &args)?
     };
+    let component = reply["component"].as_u64().ok_or_else(damaged)?;
+    parameters::remember(component, &identity)?;
+    if let Some(changes) = params.get("changes") {
+        parameters::change(component, &identity, changes)?;
+    }
     if params["fit"] != false {
         craft::plugin::commands::run("view.fit", "{}")?;
     }
@@ -246,7 +271,11 @@ impl exports::craft::plugin::entry::Guest for SolidParts {
     fn execute(entry: String, params: String) -> Result<String> {
         let params = parse(&params)?;
         let result = match entry.as_str() {
-            "pick" | "insert" => insert(&params),
+            "pick" | "insert" => model(&params, false),
+            "describe" => model(&params, true),
+            "instances" => parameters::instances(&params),
+            "parameters" | "configure" => parameters::inspect(&params, entry == "configure"),
+            "categories" => search::categories(&params),
             "status" => live::status(),
             "refresh" => live::refresh(&params),
             "search" => search(&params),
@@ -266,9 +295,8 @@ mod tests {
 
     #[test]
     fn dialogs_cover_all_families_and_show_the_right_modes() {
-        let index = parse(INDEX).unwrap();
-        for (key, range) in index.as_object().unwrap() {
-            let item = record(range).unwrap();
+        for (key, range) in INDEX {
+            let item = read_record(range.clone()).unwrap();
             let params = json!({"part": key, "details": true});
             let fields = dialog(&params).unwrap();
             let sizes = fields["size"]["choices"].as_array().unwrap();

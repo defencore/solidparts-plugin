@@ -58,6 +58,11 @@ def write_site(site, *, extra=False, broken=False):
         sizes.append(("broken", "1 mm"))
     items = [family("flat-washer", washer["name"], sizes),
              family("sync-washer", "Sync washer", [("s6", "1.6 mm")])]
+    if not extra:
+        # Exercise several settings pages, then remove these families while
+        # keeping a design that references a part from the last page.
+        items.extend(family(f"test-washer-{n:02}", f"Test washer {n}", [("s6", "1.6 mm")])
+                     for n in range(12))
     groups = [g for g in data["groups"] if (washer["group"] + "/").startswith(g["id"] + "/")]
     index = json.dumps({"groups": groups, "items": items}).encode()
     (site / catalog.INDEX).write_bytes(index)
@@ -115,7 +120,7 @@ def verify():
                   f"{entry} selected the wrong washer")
             check(item["editable"] and item["features"], f"{entry} lost editable history")
             check_height(measured, thickness)
-            return path, item["parameters"]["Height"]
+            return path, item
 
         grants = execute("exec", "plugin.grants")
         check(any(g["id"] == "solidparts" and g["status"] == "current" and g["package_hash"] == info["approval"]
@@ -125,11 +130,23 @@ def verify():
               "New family missing in search")
         check(any(i["id"] == "s6" and "model" in i["editable_modes"]
                   for i in call("sizes", part="sync-washer")["items"]), "New editable size missing")
-        saved, height = insert("insert", "sync-washer", "s6", 1.6)
-        insert("pick", "__new", "s6", 1.6, fresh="sync-washer")
+        design = call("describe", part="sync-washer", size="s6")
+        check(any(p["name"] == "Height" and p["editable"] and p["value"] == 1.6
+                  for p in design["parameters"]), "Missing synced parameter defaults")
+        insert("insert", "sync-washer", "s6", 2, require_editable=True, changes={"Height": "2 mm"})
+        saved, item = insert("pick", "__new", "s6", 1.6, fresh="test-washer-11")
         check(not call("sizes", part="flat-washer", query="m6-thick")["items"], "Unexpected size before sync")
         second = write_site(site, extra=True)
         sync(second)
+        check(not call("search", query="test-washer-11")["items"], "Stale synced family")
+        # An agent must be able to edit a previously saved GUI insertion even
+        # when its source family is absent from the new catalog.
+        changed, measured = execute("run", "-", "--in", str(saved), "--results", steps=[
+            plugin("configure", component=item["component"], changes={"Height": "3 mm"}),
+            {"command": "inspect.measure"},
+        ])
+        check(changed["result"]["part"] == "test-washer-11", "Lost component identity after sync")
+        check_height(measured, 3)
         check(any(i["id"] == "m6-thick" for i in call("sizes", part="flat-washer")["items"]),
               "New size missing from the existing family")
         insert("pick", "flat-washer", "m6", 1.6)
@@ -138,6 +155,7 @@ def verify():
         insert("insert", "flat-washer", "m6-thick", 2.5)
         # The saved design must rebuild from its own history even without the catalog or plugin.
         host[2] = str(root / "empty")
+        height = item["parameters"]["Height"]
         check_height(execute("eval", str(saved), "--param", f"{height}=2 mm"), 2)
         print("Verified new families and sizes, native selection, editable geometry and failed update recovery.")
 

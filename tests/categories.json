@@ -1,0 +1,5 @@
+{
+  "entry": "categories",
+  "params": {"category": "fastening/screws"},
+  "expect": {"reply": {"result": {"category": "fastening/screws", "name": "Screws & bolts", "total": 0}}}
+}

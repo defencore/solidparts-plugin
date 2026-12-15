@@ -1,0 +1,5 @@
+{
+  "entry": "describe",
+  "params": {"part": "planetary-gear-set", "size": "m1-s18-p18-r54"},
+  "expect": {"reply": {"result": {"editable": true, "assembly": true, "mode": "model"}}}
+}

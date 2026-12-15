@@ -72,7 +72,7 @@ def montage(package, name, images):
         x = 160 if len(images) == 3 and index == 2 else 80 + (index % 2) * 160
         y = 160 if len(images) == 2 else 80 + (index // 2) * 160
         canvas.alpha_composite(tile, (x - tile.width // 2, y - tile.height // 2))
-    path = package / "covers" / f"{name}.png"
+    path = package / "p" / f"{name}.png"
     path.parent.mkdir(exist_ok=True)
     canvas.save(path)
     return path.relative_to(package).as_posix()
@@ -100,7 +100,7 @@ def choices(catalog, parts, package):
         # Reuse existing images for leaves and when the host's picture budget is full.
         image = images[0]
         if remaining > 0 and len(images) > 1 and (key == "all" or key in parents):
-            image = montage(package, len(result), [package / path for path in images])
+            image = montage(package, f"c{len(result)}", [package / path for path in images])
             remaining -= 1
         label = SHORT.get(group["name"], group["name"])
         result.append({"const": key, "title": f"{label} · {len(members)}", IMAGE: image})

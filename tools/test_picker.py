@@ -11,21 +11,32 @@ import covers
 
 class PickerTests(unittest.TestCase):
     def test_large_catalog_fits_installer_and_keeps_every_product(self):
-        parents = [{"id": f"p{i}", "name": f"Parent {i}", "parent": ""} for i in range(6)]
-        leaves = [{"id": f"p{i % 6}/g{i}", "name": f"Group {i}", "parent": f"p{i % 6}"}
-                  for i in range(18)]
-        items = [{"id": f"part-{i}", "name": f"Part {i}", "group": leaves[i % len(leaves)]["id"],
-                  "image": f"data/part-{i}/render.png", "variants": [{"id": "m6"}]} for i in range(279)]
+        # Reproduce the 500-family catalog's nine branches and 85 subcategories.
+        groups, items = [], []
+        branches = [(105, 18), (125, 21), (28, 4), (33, 7), (77, 13), (64, 10), (28, 4),
+                    (28, 4), (12, 4)]
+        for i, (count, leaves) in enumerate(branches):
+            parent = f"branch-{i}"
+            groups.append({"id": parent, "name": f"Parent {i}", "parent": ""})
+            groups.extend({"id": f"{parent}/group-{j}", "name": f"Group {j}", "parent": parent}
+                          for j in range(leaves))
+            for j in range(count):
+                key = f"mechanical-part-{i}-{j}"
+                items.append({"id": key, "name": f"Mechanical part {i}-{j}", "standard": "Metric",
+                              "group": f"{parent}/group-{j % leaves}", "image": f"data/{key}/render.png",
+                              "variants": [{"id": "m6"}]})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             package = root / "plugin"
-            (package / "pictures").mkdir(parents=True)
+            package.mkdir()
             (root / "images").mkdir()
             for i, item in enumerate(items):
                 color = (i // 256, i % 256, 200, 255)
                 Image.new("RGBA", (8, 8), color).save(root / "images" / (item["id"] + ".png"))
             with patch.object(build, "PACKAGE", package), patch.object(build, "BUILD", root):
-                entries = build.manifest({"groups": parents + leaves, "items": items}, "1.0.3")["runtime"]["entries"]
+                manifest = build.manifest({"groups": groups, "items": items}, "1.0.3")
+            self.assertLessEqual(len(build.compact(manifest)), 128 * 1024)
+            entries = manifest["runtime"]["entries"]
             fields = entries[0]["input_schema"]["properties"]
             api = entries[1]["input_schema"]["properties"]
             self.assertIn("part", api)
@@ -34,7 +45,7 @@ class PickerTests(unittest.TestCase):
             categories = fields["category"]["oneOf"]
             self.assertEqual(fields["page"]["x-solidcraft-visible-when"]["in"], ["all"])
             pages = [p["const"] for p in fields["page"]["oneOf"]]
-            self.assertEqual(pages, ["part", "part_2"])
+            self.assertEqual(pages, ["part", "part_2", "part_3"])
             self.assertEqual(fields["fresh"]["x-solidcraft-visible-when"]["any"],
                              [{"field": key, "eq": "__new"} for key in pages])
             parts = {}
@@ -51,19 +62,19 @@ class PickerTests(unittest.TestCase):
             files = {p.relative_to(package).as_posix() for p in package.rglob("*.png")}
             self.assertEqual(files, {row[covers.IMAGE] for row in [*categories, *parts.values()]})
             self.assertEqual(len(files) + 3, 256)
-            self.assertEqual(categories[0]["title"], "All parts · 279")
+            self.assertEqual(categories[0]["title"], "All parts · 500")
             self.assertEqual(set(parts), {item["id"] for item in items})
             by_image = {}
             for i, item in enumerate(items):
                 part = parts[item["id"]]
                 group = item["group"]
-                self.assertEqual(part["title"], item["name"])
+                self.assertEqual(part["title"], item["name"] + " · Metric")
                 self.assertEqual(part["x-solidcraft-when"]["in"], ["all", group.split("/")[0], group])
                 path = part[covers.IMAGE]
                 self.assertEqual(by_image.setdefault(path, group), group)
                 with Image.open(package / path) as image:
                     self.assertIn((i // 256, i % 256, 200, 255), {c for _, c in image.getcolors()})
-            self.assertEqual(len(by_image), 246)
+            self.assertEqual(len(by_image), covers.PICTURE_LIMIT - 1 - len(branches))
 
     def test_single_large_branch_also_leaves_room_for_synced_families(self):
         items = [{"id": f"p{i}", "group": "motion/gears"} for i in range(256)]
@@ -74,7 +85,6 @@ class PickerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder)
             (package / "images").mkdir()
-            (package / "pictures").mkdir()
             Image.new("RGB", (60, 60), "#265272").save(package / "images/nut.png")
             data = {"groups": [{"id": "fasteners", "parent": "", "name": "Fasteners"}], "items": [
                 {"id": "nut", "name": "Nut", "group": "fasteners", "image": "data/nut/nut.png",
