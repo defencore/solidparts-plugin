@@ -58,12 +58,14 @@ def plan(marker):
     return next_version(releases, [tag["name"] for tag in tags], marker, os.getenv("FORCE") == "true")
 
 
-def verify(release, version, digest):
+def verify(release, version, digests):
     assets = release["assets"]
-    if (release["tag_name"] != f"v{version}" or release["prerelease"] or len(assets) != 1
-            or assets[0]["name"] != ARCHIVE.name or assets[0]["state"] != "uploaded"
-            or assets[0].get("digest") != f"sha256:{digest}"):
-        raise RuntimeError("The GitHub release does not match the tested SolidCraft package")
+    if (release["tag_name"] != f"v{version}" or release["prerelease"]
+            or len(assets) != len(digests)
+            or {asset["name"] for asset in assets} != set(digests)
+            or any(a["state"] != "uploaded" or a.get("digest") != "sha256:" + digests[a["name"]]
+                   for a in assets)):
+        raise RuntimeError("The GitHub release does not match the tested SolidParts package and sync client")
 
 
 def publish(version, marker):
@@ -84,7 +86,8 @@ def publish(version, marker):
     if (manifest["id"] != "solidparts" or manifest["version"] != version
             or manifest["updates"]["github"] != repo):
         raise RuntimeError("Unexpected plugin identity, version or update repository")
-    digest = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
+    files = [ARCHIVE, ARCHIVE.with_name("solidparts-sync.pyz")]
+    digests = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     tag = f"v{version}"
     draft = github("releases", method="POST", data={
         "tag_name": tag, "target_commitish": sha, "name": f"SolidParts {version}",
@@ -93,14 +96,17 @@ def publish(version, marker):
             "In SolidCraft, open **Settings → Plugins → Install Plugin from URL** "
             f"and enter `https://github.com/{repo}`.\n\n"
             f"Browse the [SolidParts catalog]({SITE_URL}).\n\n"
-            f"**{ARCHIVE.name}** SHA-256 `{digest}`\n\n{marker}"
+            f"Choose **SolidParts** in Model → Plugins, then click **Category** or **Part** for pictures. "
+            f"For [hourly catalog sync](https://github.com/{repo}#catalog-updates), "
+            "grant read access to a dedicated SolidParts folder and use the optional sync client.\n\n"
+            + "".join(f"**{name}** SHA-256 `{digest}`\n\n" for name, digest in digests.items()) + marker
         ),
     })
-    subprocess.run(["gh", "release", "upload", tag, str(ARCHIVE), "--repo", repo], check=True)
+    subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", repo], check=True)
     endpoint = f"releases/{draft['id']}"
-    verify(github(endpoint), version, digest)
+    verify(github(endpoint), version, digests)
     published = github(endpoint, method="PATCH", data={"draft": False, "make_latest": "true"})
-    verify(published, version, digest)
+    verify(published, version, digests)
     if published["draft"]:
         raise RuntimeError("GitHub did not publish the draft")
     print(published["html_url"])

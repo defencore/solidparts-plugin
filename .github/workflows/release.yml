@@ -6,7 +6,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '17 * * * *'
+    # New data reaches Sync clients hourly. Refresh offline photos monthly.
+    - cron: '17 4 1 * *'
   workflow_dispatch:
     inputs:
       force:
@@ -63,15 +64,19 @@ jobs:
       - name: Test the generated catalog in Rust
         if: steps.plan.outputs.version
         run: cargo test --locked -p solidparts
-      - name: Test catalog panel events and parametric insertion through MCP
+      - name: Test catalog search and parametric insertion through MCP
         if: steps.plan.outputs.version
         run: python3 tools/mcp_smoke.py
+      - name: Test the standalone client and two catalog revisions in SolidCraft
+        if: steps.plan.outputs.version
+        run: python3 tools/sync_smoke.py
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.version
         with:
           name: tested-plugin
           path: |
             dist/solidparts.zip
+            dist/solidparts-sync.pyz
             build/catalog.sha256
           if-no-files-found: error
           retention-days: 3

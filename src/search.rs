@@ -1,4 +1,4 @@
-//! Shared catalog queries for the docked library, scripts and MCP clients.
+//! Shared catalog queries for scripts and MCP clients.
 
 use super::{damaged, family, invalid, offset, Result};
 use serde_json::{json, Value};
@@ -41,8 +41,9 @@ pub(super) fn search(params: &Value) -> Result<Value> {
     let query = query.replace(" x ", "x");
     let category = text(params, "category")?;
     let prefix = format!("{category}/");
+    let downloaded = crate::live::search_index()?;
     let families: Vec<(String, Value, Value)> =
-        serde_json::from_slice(FAMILIES).map_err(|_| damaged())?;
+        serde_json::from_slice(downloaded.as_deref().unwrap_or(FAMILIES)).map_err(|_| damaged())?;
     let mut rows = Vec::new();
     for (words, mut item, designations) in families {
         let path = item["category"].as_str().ok_or_else(damaged)?;
@@ -84,39 +85,50 @@ pub(super) fn search(params: &Value) -> Result<Value> {
 }
 
 pub(super) fn sizes(params: &Value) -> Result<Value> {
-    let item = family(params)?;
     let part = text(params, "part")?;
-    let index: Value = serde_json::from_slice(SIZE_INDEX).map_err(|_| damaged())?;
-    let range = &index[part];
-    let frame = SIZES
-        .get(offset(&range[0])?..offset(&range[1])?)
-        .ok_or_else(damaged)?;
-    let mut bytes = Vec::with_capacity(offset(&range[2])?);
-    ruzstd::decoding::FrameDecoder::new()
-        .decode_all_to_vec(frame, &mut bytes)
-        .map_err(|_| damaged())?;
-    let mut variants: Value = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+    let mut rows = if let Some(live) = crate::live::rows(&crate::live::active()?, part)? {
+        live.into_iter()
+            .map(|mut row| row[0].take())
+            .collect::<Vec<_>>()
+    } else {
+        let item = family(params)?;
+        let index: Value = serde_json::from_slice(SIZE_INDEX).map_err(|_| damaged())?;
+        let range = &index[part];
+        let frame = SIZES
+            .get(offset(&range[0])?..offset(&range[1])?)
+            .ok_or_else(damaged)?;
+        let mut bytes = Vec::with_capacity(offset(&range[2])?);
+        ruzstd::decoding::FrameDecoder::new()
+            .decode_all_to_vec(frame, &mut bytes)
+            .map_err(|_| damaged())?;
+        let mut variants: Value = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+        let mut rows = Vec::new();
+        // Reuse the exact IDs, display labels and ordering of the native size selector.
+        for choice in item["choices"].as_array().ok_or_else(damaged)? {
+            let id = choice["const"].as_str().ok_or_else(damaged)?;
+            let title = choice["title"].as_str().ok_or_else(damaged)?;
+            let mut row = variants.get_mut(id).ok_or_else(damaged)?.take();
+            row["source_url"] = crate::record(&item["variants"][id])?["source_url"].take();
+            row["id"] = json!(id);
+            row["title"] = json!(title);
+            rows.push(row);
+        }
+        rows
+    };
     let query = text(params, "query")?.to_lowercase().replace('×', "x");
-    let mut rows = Vec::new();
-    // Reuse the exact IDs, display labels and ordering of the native size selector.
-    for choice in item["choices"].as_array().ok_or_else(damaged)? {
-        let id = choice["const"].as_str().ok_or_else(damaged)?;
-        let title = choice["title"].as_str().ok_or_else(damaged)?;
-        if !query.is_empty() {
-            let label = title.to_lowercase().replace('×', "x");
+    if !query.is_empty() {
+        rows.retain(|row| {
+            let id = row["id"].as_str().unwrap_or_default();
+            let label = row["title"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .replace('×', "x");
             let compact = label.replace(' ', "");
-            if !query
+            query
                 .split_whitespace()
                 .all(|word| id.contains(word) || label.contains(word) || compact.contains(word))
-            {
-                continue;
-            }
-        }
-        let mut row = variants.get_mut(id).ok_or_else(damaged)?.take();
-        row["source_url"] = crate::record(&item["variants"][id])?["source_url"].take();
-        row["id"] = json!(id);
-        row["title"] = json!(title);
-        rows.push(row);
+        });
     }
     let mut result = page(params, rows)?;
     result["part"] = json!(part);

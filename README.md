@@ -10,18 +10,18 @@ Use SolidCraft desktop 0.63.0 or later. In **Settings → Plugins → Install Pl
 https://github.com/defencore/solidparts-plugin
 ```
 
-Choose **Review package**, check that the publisher repository and plugin name match, then choose **Install**. SolidCraft calls the settings window **Preferences** on some platforms.
+Choose **Review package**, check that the publisher repository and plugin name match, then choose **Install**. When prompted for the `catalog` folder, create and select a dedicated **SolidParts** folder in your home directory. The plugin needs only read access to this folder. The bundled catalog works without running the sync client. SolidCraft calls the settings window **Preferences** on some platforms.
 
 If your edition does not offer URL installation, download **solidparts.zip** from the [latest release](https://github.com/defencore/solidparts-plugin/releases/latest) and select **Install plugin**. The automatically generated GitHub source archives cannot be installed.
 
 ## Insert and edit a part
 
-1. Open a design and choose **Model → Plugins → SolidParts**. The catalog docks on the side. Search by name, standard or size. For example, `ISO 4762 M6x30` selects a screw and preselects its length.
-2. Click a matching row to open the insert form. For the picture grid, choose **Pictures** or go directly to **Model → Plugins → Insert part**, then open **Component**. The side panel uses click-to-select. SolidCraft 0.63.0 only supports dragging parts from its built-in library.
-3. Check **Size** and **Show specifications**. Where available, choose the component, the component with its mounting tool, or the tool alone. You can use the tool for a later cut.
-4. Leave **Geometry** on **Editable when available**. The hint tells you what the selected model supports. **Fixed geometry** embeds a snapshot without editable dimensions.
-5. For placement away from the active component's origin, enable **Set placement**. Enter offsets and an optional rotation about X, Y or Z. Turn off **Fit view after insert** to keep the camera.
-6. Choose **Insert component**. One Undo removes the entire insertion.
+1. Open a design and choose **Model → Plugins → SolidParts**. The insert form opens directly.
+2. Click **Category** for a searchable grid of illustrated categories, or leave **All parts** selected. Click **Part** to see product pictures and a larger preview. Search by name or standard, for example `ISO 4762`. SolidCraft 0.63 opens the picture grids when you click the fields.
+3. Choose the **Size**. Turn on **Show specs** for dimensions. Where available, choose the part, the part with its mounting tool, or the tool alone.
+4. Keep **Geometry → Parametric** to edit dimensions later. **Fixed** embeds a snapshot.
+5. For placement away from the active component's origin, enable **Set placement**. Enter offsets and an optional rotation about X, Y or Z. Turn off **Fit view** to keep the camera.
+6. Choose **Insert**. One Undo removes the entire insertion.
 
 Open **Parameters** in SolidCraft to change a dimension. Each insertion has a separate prefix. For example, in the first M6 flat washer, set `SP1_Height` to `2 mm` to increase its thickness from 1.6 mm. Search for `Height` if your prefix differs. You can also edit sketches and features in the timeline. Saving and reopening works without SolidParts.
 
@@ -42,17 +42,33 @@ After installation and approval in the same SolidCraft profile as the MCP server
 
 Read the actual parameter name from the insert result's `parameters.Height` before the last call. `SP1_Height` is an example. Check `editable` before editing. Both queries are read-only and support `limit` (1–256, default 20) and `offset`. Search accepts a category path and returns `matched_size` for exact designations. Insertion modes are `model`, `kit` and `tool`. Set `method` to `snapshot` for fixed geometry. For placement use `position: true`, `x`, `y`, `z` in millimeters, `axis` and `angle` in degrees.
 
-Clients with only the core MCP tools can use `call_command` with `{"id":"plugin.tools","params":{"name":"solidparts.search"}}`. Take the current approval from the matching tool and use `{"id":"solidparts.search","params":{"approval":"<approval>","params":{"query":"ISO 4762"}}}`. Use the corresponding name and approval for sizes and insertion. The panel and form are for desktop interaction.
+Clients with only the core MCP tools can use `call_command` with `{"id":"plugin.tools","params":{"name":"solidparts.search"}}`. Take the current approval from the matching tool and use `{"id":"solidparts.search","params":{"approval":"<approval>","params":{"query":"ISO 4762"}}}`. Use the corresponding name and approval for sizes and insertion. Use `solidparts.status` to check the bundled and active revision hashes. An empty `revision` means the packaged catalog is active. The desktop picker is `solidparts.pick`.
 
 ### Permissions and previews
 
-The plugin builds the component with native parameter, configuration, timeline, appearance and placement commands. SolidCraft groups the snapshot command `component.insert_design` under **File**. The plugin passes the bundled document directly in memory. It requests no folder access and makes no network requests. The picker shows catalog pictures and creates geometry only on **Insert component**.
+The plugin uses native parameter, configuration, timeline, appearance and placement commands. SolidCraft groups the snapshot command `component.insert_design` under **File**. The plugin passes a document in memory, reads synced data only from the approved catalog folder, and keeps the active revision and menu changes in its own settings. No plugin command accesses the network. Geometry is created only on **Insert**.
 
 ## Catalog updates
 
-GitHub Actions checks the [published catalog](https://solidparts.io/data/catalog.json) hourly. Changes to that index or to the plugin source trigger a tested, versioned release. Each package contains a complete snapshot. The plugin never contacts a server from inside a design.
+**SolidParts Sync** checks [solidparts.io](https://solidparts.io/data/catalog.json) for data changes independently of the installed plugin. SolidCraft 0.63 blocks network access from plugins, so the optional Python client runs outside SolidCraft. It needs Python 3.10 or later, the SolidCraft CLI and the approved plugin in the same user profile. It uses the Python standard library.
 
-Keep SolidCraft's update checks enabled. When a new version appears in **Settings → Plugins**, choose **Update** and review the package. SolidCraft checks GitHub at startup and daily when enabled. An update requires confirmation. The [website](https://solidparts.io/) can have newer items between releases.
+1. Install the current plugin once and grant read access to `~/SolidParts` as described above.
+2. Download [solidparts-sync.pyz](https://github.com/defencore/solidparts-plugin/releases/latest/download/solidparts-sync.pyz) from the same release. Open a terminal in the folder where you saved it.
+3. On macOS, run the following command once for hourly checks while logged in. It installs the reviewed client under `~/Library/Application Support/SolidParts` and registers the user LaunchAgent `io.solidparts.catalog`. You can close Terminal.
+
+```sh
+python3 solidparts-sync.pyz --enable
+```
+
+For a single check on any platform, run `python3 solidparts-sync.pyz`. Use `python3 solidparts-sync.pyz --watch` to check now and then hourly while the client is running. On Windows, use `py -3` in place of `python3`. For a different approved folder, append `--folder "/path/to/SolidParts"`.
+
+**After a sync**, reopen the insert form. New sizes appear under their existing parts. New families appear under **Part → New arrivals** in matching categories and **All parts**. The host allows photos only on choices declared in the plugin package. New arrivals have a text selector until the next illustrated package. Category counts cover the packaged pictures. MCP search, sizes and insertion immediately use the synced IDs.
+
+Unchanged catalogs need only an index check. When the index changes, Sync validates the model archives, stages a complete revision and asks the installed plugin to switch only after validation. Old revisions remain in the catalog folder. If a download fails, the previous catalog stays active. Sync never installs a plugin or grants permissions. The host allows up to 64 KiB of menu changes in user settings. If this fills up, update the illustrated plugin and run Sync again.
+
+To return to the bundled catalog, stop any running `--watch` process and run `python3 solidparts-sync.pyz --disable`. This also removes the optional macOS login job. Existing designs and downloaded models remain intact.
+
+Plugin code and packaged photos still use **Settings → Plugins → Update**. The release workflow refreshes the bundled catalog on code changes and checks monthly for an updated offline snapshot.
 
 ## Develop and test
 
@@ -64,12 +80,13 @@ source .venv/bin/activate
 python3 -m pip install Pillow zstandard
 rustup target add wasm32-unknown-unknown
 python3 -m unittest discover -s tools -p 'test_*.py'
-python3 tools/build.py --version 1.0.1
+python3 tools/build.py --version 1.0.2
 cargo test --locked -p solidparts
 python3 tools/mcp_smoke.py
+python3 tools/sync_smoke.py
 ```
 
-The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test starts a temporary headless server and verifies panel events, catalog queries, insertion and a measured parameter edit. The Rust tests read the generated catalog, so run them after building.
+The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test starts a temporary headless server and verifies catalog queries, insertion and a measured parameter edit. The sync test runs the released zip application against two local catalog revisions and verifies recovery from a failed update. The Rust tests read the generated catalog, so run them after building.
 
 For local development alongside [the catalog repository](https://github.com/defencore/solidparts), use its already built site or reuse the previous download.
 
@@ -82,7 +99,7 @@ To check installation from the published GitHub URL in a temporary profile, run 
 
 ### Releases
 
-The [workflow](.github/workflows/release.yml) runs tests on pull requests. On main, a successful build publishes a stable release with one asset named `solidparts.zip`. The release job checks GitHub's SHA-256 against the tested bytes before promoting the draft. Use **Run workflow** with **force** to refresh models or pictures that changed without a catalog index change.
+The [workflow](.github/workflows/release.yml) runs tests on pull requests. On main, a successful build publishes a stable release with the installable `solidparts.zip` and the optional `solidparts-sync.pyz`. The release job checks GitHub's SHA-256 against the tested bytes before promoting the draft. Use **Run workflow** with **force** to refresh models or pictures that changed without a catalog index change.
 
 The build validates the host's archive, image, component and dialog limits. A failed build leaves the previous release available. Models are grouped in independently compressed Zstandard frames so the plugin decodes only the selected block. The source repository contains the builder and plugin code. The generated catalog and models are distributed in release packages.
 

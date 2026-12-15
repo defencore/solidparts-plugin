@@ -5,13 +5,13 @@ use craft::plugin::types::{FieldFailure, PluginError};
 use serde_json::{json, Value};
 
 wit_bindgen::generate!({
-    world: "panel-dialog-plugin",
+    world: "command-dialog-plugin",
     path: "wit",
 });
 
 mod editable;
+mod live;
 mod looks;
-mod panel;
 mod search;
 #[cfg(target_arch = "wasm32")]
 use search::{search, sizes};
@@ -78,13 +78,25 @@ fn variant<'a>(item: &'a Value, params: &'a Value) -> Result<(&'a str, Value)> {
 }
 
 fn dialog(params: &Value) -> Result<Value> {
-    let item = family(params)?;
-    let mut fields = json!({
-        "part": {"hint": item["description"]},
-        "size": {"choices": item["choices"], "default": item["choices"][0]["const"]},
-    });
-    let Ok((_, selected)) = variant(&item, params) else {
-        fields["size"]["hint"] = json!("Choose an available size for this component.");
+    let state = live::active()?;
+    let mut fields = live::picker(params, &state)?;
+    let mut params = params.clone();
+    if params["part"] == "__new" && params["fresh"].as_str().unwrap_or_default().is_empty() {
+        params["fresh"] = fields["fresh"]["default"].clone();
+    }
+    let key = live::id(&params, &state)?;
+    let (choices, selected) = if let Some(row) = state["changes"].get(key) {
+        live::changed(row, &params)?
+    } else {
+        let item = family(&params)?;
+        (
+            item["choices"].clone(),
+            variant(&item, &params).ok().map(|(_, v)| v),
+        )
+    };
+    fields["size"] = json!({"choices":choices, "default":choices[0]["const"]});
+    let Some(selected) = selected else {
+        fields["size"]["hint"] = json!("Choose a size for this part.");
         return Ok(fields);
     };
     let modes: Vec<_> = ["model", "kit", "tool"]
@@ -93,16 +105,14 @@ fn dialog(params: &Value) -> Result<Value> {
         .collect();
     fields["mode"] = json!({"choices": modes, "visible": modes.len() > 1});
     let mode = params["mode"].as_str().unwrap_or("model");
-    let hint = if params["method"] == "snapshot" {
-        "Fixed geometry. Original parameters will not be included."
-    } else if !has_mode(&selected["editable_modes"], mode) {
-        "Fixed geometry only. Open the original .sc on SolidParts for its full history."
+    if !has_mode(&selected["editable_modes"], mode) {
+        fields["method"] =
+            json!({"choices":["snapshot"],"default":"snapshot","hint":"Fixed geometry only."});
+    } else if params["method"] == "snapshot" {
+        fields["method"] = json!({"hint":"No editable dimensions."});
     } else if has_mode(&selected["assembly_modes"], mode) {
-        "Editable dimensions and placed components. Open the original .sc on SolidParts for joints and motion."
-    } else {
-        "Edit dimensions after insertion in Parameters. Each copy has independent values."
-    };
-    fields["method"] = json!({"hint": hint});
+        fields["method"] = json!({"hint":"Includes placements, without motion joints."});
+    }
     if params["details"] == true {
         let specs = selected["specs"].as_str().unwrap_or_default();
         let fit = selected["fit"].as_str().unwrap_or_default();
@@ -111,7 +121,7 @@ fn dialog(params: &Value) -> Result<Value> {
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        fields["details"] = json!({"hint": hint});
+        fields["details"] = json!({"hint": if hint.is_empty() {"See SolidParts for the latest specifications."} else {&hint}});
     }
     Ok(fields)
 }
@@ -165,8 +175,27 @@ fn placement(params: &Value, args: &mut Value) {
 
 #[cfg(target_arch = "wasm32")]
 fn insert(params: &Value) -> Result<Value> {
-    let item = family(params)?;
-    let (size, selected) = variant(&item, params)?;
+    let state = live::active()?;
+    let part = live::id(params, &state)?;
+    let category = params["category"].as_str().unwrap_or("all");
+    let (size, selected) = if let Some(rows) = live::rows(&state, part)? {
+        let key = params["size"]
+            .as_str()
+            .or_else(|| rows.first()?[0]["id"].as_str())
+            .ok_or_else(damaged)?;
+        let row = rows
+            .iter()
+            .find(|row| row[0]["id"] == key)
+            .ok_or_else(|| invalid("size", "Choose a size for this part."))?;
+        (key.to_owned(), row[1].clone())
+    } else {
+        let item = family(params)?;
+        let (size, selected) = variant(&item, params)?;
+        (size.to_owned(), selected)
+    };
+    if !live::matches(selected["category"].as_str().unwrap_or_default(), category) {
+        return Err(invalid("part", "Part is not in the selected category."));
+    }
     let mode = params["mode"].as_str().unwrap_or("model");
     let suffix = match mode {
         "model" => "",
@@ -178,7 +207,11 @@ fn insert(params: &Value) -> Result<Value> {
         return Err(invalid("mode", "No matching mounting tool for this size."));
     }
     let name = format!("{}{suffix}", selected["name"].as_str().ok_or_else(damaged)?);
-    let raw = document(&selected[mode])?;
+    let raw = if let Some(rev) = state["revision"].as_str() {
+        live::model(rev, &selected[mode])?
+    } else {
+        document(&selected[mode])?
+    };
     let editable = params["method"] != "snapshot" && has_mode(&selected["editable_modes"], mode);
     let reply = if editable {
         editable::insert(&mut parse(&raw)?, &name, params)?
@@ -191,7 +224,7 @@ fn insert(params: &Value) -> Result<Value> {
         craft::plugin::commands::run("view.fit", "{}")?;
     }
     Ok(json!({
-        "part": params["part"], "size": size, "mode": mode,
+        "part": part, "size": size, "mode": mode,
         "source_url": selected["source_url"], "assembly": has_mode(&selected["assembly_modes"], mode),
         "component": reply["component"], "name": reply["name"], "occurrence": reply["occurrence"],
         "editable": editable, "parameters": reply["parameters"], "features": reply["features"],
@@ -211,10 +244,12 @@ impl exports::craft::plugin::entry::Guest for SolidParts {
     fn execute(entry: String, params: String) -> Result<String> {
         let params = parse(&params)?;
         let result = match entry.as_str() {
-            "insert" => insert(&params),
+            "pick" | "insert" => insert(&params),
+            "status" => live::status(),
+            "refresh" => live::refresh(&params),
             "search" => search(&params),
             "sizes" => sizes(&params),
-            other => panel::run(other, &params),
+            _ => Err(invalid("entry", "Unknown command.")),
         }?;
         Ok(result.to_string())
     }

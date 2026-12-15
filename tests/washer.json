@@ -1,5 +1,5 @@
 {
-  "entry": "insert",
+  "entry": "pick",
   "params": {"part": "flat-washer", "size": "m8", "details": true},
   "expect": {"reply": {"result": {"editable": true, "part": "flat-washer", "size": "m8", "mode": "model"}}}
 }

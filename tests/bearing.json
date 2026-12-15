@@ -1,5 +1,5 @@
 {
-  "entry": "insert",
+  "entry": "pick",
   "params": {"category": "motion/bearings", "part": "ball-bearing", "size": "608", "position": true, "x": 25, "axis": "Y", "angle": 90},
   "expect": {"reply": {"result": {"editable": true, "part": "ball-bearing", "size": "608"}}}
 }

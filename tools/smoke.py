@@ -38,7 +38,7 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
-def install(host, source):
+def install(host, source, catalog_folder=None):
     def request(**options):
         args = json.dumps({**source, **options})
         return json.loads(run_cli(*host, "exec", "plugin.install", args,
@@ -47,11 +47,14 @@ def install(host, source):
     info = request(dry_run=True)
     grants = info["permissions"]
     check(info["id"] == "solidparts" and sorted(info["commands"]) == sorted(COMMANDS)
+          and grants["files"] == [{"name": "catalog", "read": True, "write": False}]
           and grants["command_groups"] == ["file"] and not any(
-              grants[key] for key in ("net", "clock", "files", "input_folder")
+              grants[key] for key in ("net", "clock", "input_folder")
           ), "Unexpected plugin identity or permissions")
-    package = request(approval=info["approval"], archive=info["archive"],
-                      approve={"command_groups": ["file"]})
+    approve = {"command_groups": ["file"]}
+    if catalog_folder is not None:
+        approve["folders"] = [{**grants["files"][0], "path": str(catalog_folder)}]
+    package = request(approval=info["approval"], archive=info["archive"], approve=approve)
     check(package["installed"], "Plugin was not installed")
     print(f'Installed SolidParts {info["version"]} with SHA-256 {info["archive"]}')
     return info, package

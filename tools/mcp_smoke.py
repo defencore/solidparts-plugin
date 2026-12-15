@@ -13,7 +13,7 @@ from unittest.mock import patch
 import smoke
 
 
-def exercise(server, folder, approval):
+def exercise(server):
     ids = count(1)
 
     def rpc(method, **params):
@@ -37,11 +37,6 @@ def exercise(server, folder, approval):
         smoke.check(not reply.get("isError"), f"{name} failed: {reply.get('content')}")
         return reply["structuredContent"]["result"]
 
-    def panel_event(event, path, *, row=None, value=None):
-        return {"entry": "panel", "path": folder, "approval": approval, "params": {},
-                "ui_event": {"panel": "catalog", "event": event, "path": path,
-                             "row": row, "value": value}}
-
     def check_washer(height):
         model = call("measure")
         smoke.check(model["body_count"] == 1 and model["bodies"][0]["closed"],
@@ -55,20 +50,10 @@ def exercise(server, folder, approval):
     rpc("notifications/initialized")
     tools = {t["name"]: t["plugin"]["effect"] for t in rpc("tools/list")["tools"]
              if t.get("plugin", {}).get("id") == "solidparts"}
-    for name, effect in (("browse", "read"), ("search", "read"), ("sizes", "read"), ("insert", "edit")):
+    for name, effect in (("status", "read"), ("search", "read"), ("sizes", "read"), ("insert", "edit")):
         smoke.check(tools.get(f"solidparts.{name}") == effect, f"Expected {effect} tool {name}")
 
-    # The panel may request a desktop form, but must never silently insert in a headless session.
-    smoke.check(call("solidparts.browse")["result"]["panel"] == "catalog", "Missing catalog panel")
-    change = panel_event("change", "/filter/query", value={"text": "ISO 4762"})
-    changed = call("call_command", id="plugin.run", params=change)
-    smoke.check(changed["usage"]["host_calls"] > 0, "Panel search did not update the host")
-    select = panel_event("select", "/parts", row="socket-head-cap")
-    reply = rpc("tools/call", name="call_command", arguments={"id": "plugin.run", "params": select})
-    error = reply["structuredContent"].get("plugin_error", {})
-    smoke.check(reply.get("isError") and error.get("kind") == "interactive_required"
-                and error.get("entry") == "solidparts.insert", "Panel selection did not request the form")
-
+    smoke.check(not call("solidparts.status")["result"]["revision"], "Expected embedded catalog")
     found = call("solidparts.search", query="ISO 4762")["result"]["items"]
     smoke.check(any(row["id"] == "socket-head-cap" for row in found), "ISO 4762 not found")
     matched = call("solidparts.search", query="ISO 4762 M6x30")["result"]["items"]
@@ -102,18 +87,17 @@ def verify():
         host = [smoke.cli_path(), "--plugins-dir", str(Path(folder) / "plugins"), "--keep-plugin-approvals"]
         os.environ.pop("SOLIDCRAFT_CLI", None)  # Do not point the Python launcher at itself.
         source = {"path": str(Path(__file__).resolve().parents[1] / "dist/solidparts.zip")}
-        info, package = smoke.install(host, source)
-        # Only plugin.run needs a path. Scope access to this temporary installation.
-        with subprocess.Popen([*host, "mcp", "--headless", "--structured", "--allow-path", package["folder"]],
+        smoke.install(host, source)
+        with subprocess.Popen([*host, "mcp", "--headless", "--structured"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as server:
             timeout = Timer(180, server.kill)
             timeout.start()
             try:
-                exercise(server, package["folder"], info["approval"])
+                exercise(server)
             finally:
                 timeout.cancel()
         smoke.check(server.returncode == 0, "MCP server did not shut down cleanly")
-        print("Verified MCP discovery, panel events, search, size lookup, insertion and parameter edits.")
+        print("Verified MCP discovery, search, size lookup, insertion and parameter edits.")
 
 
 if __name__ == "__main__":

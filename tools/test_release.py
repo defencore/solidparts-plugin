@@ -28,12 +28,14 @@ class ReleaseTests(unittest.TestCase):
         releases = [record("v1.2.0"), record("v1.2.1", draft=True)]
         self.assertEqual(release.next_version(releases, ["v1.2.2"], "new"), "1.2.3")
 
-    def test_only_one_verified_package_can_be_published(self):
+    def test_only_the_verified_package_and_sync_client_can_be_published(self):
         asset = {"name": "solidparts.zip", "state": "uploaded", "digest": "sha256:abc"}
-        release.verify(record("v1.0.0", assets=[asset]), "1.0.0", "abc")
-        for assets in [[], [asset, asset], [dict(asset, digest=None)], [dict(asset, digest="sha256:x")]]:
+        helper = dict(asset, name="solidparts-sync.pyz", digest="sha256:def")
+        digests = {"solidparts.zip": "abc", "solidparts-sync.pyz": "def"}
+        release.verify(record("v1.0.0", assets=[helper, asset]), "1.0.0", digests)
+        for assets in [[], [asset], [asset, asset], [helper, dict(asset, digest=None)], [asset, dict(helper, digest="sha256:x")]]:
             with self.subTest(assets=assets), self.assertRaises(RuntimeError):
-                release.verify(record("v1.0.0", assets=assets), "1.0.0", "abc")
+                release.verify(record("v1.0.0", assets=assets), "1.0.0", digests)
 
     @patch.dict(os.environ, GITHUB_REPOSITORY="owner/plugin", GITHUB_SHA="sha", FORCE="false")
     @patch("release.subprocess.run")
@@ -47,7 +49,10 @@ class ReleaseTests(unittest.TestCase):
                 }))
             digest = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
             asset = {"name": archive.name, "state": "uploaded", "digest": digest}
-            draft = record("v1.0.0", id=1, assets=[asset], draft=True)
+            helper = archive.with_name("solidparts-sync.pyz")
+            helper.write_bytes(b"Test client")
+            client = dict(asset, name=helper.name, digest="sha256:" + hashlib.sha256(helper.read_bytes()).hexdigest())
+            draft = record("v1.0.0", id=1, assets=[asset, client], draft=True)
             initial = [{"object": {"sha": "sha"}}, [], [], {"id": 1}]
             with patch.object(release, "ARCHIVE", archive), patch("builtins.print"):
                 api.side_effect = initial + [dict(draft, assets=[])]

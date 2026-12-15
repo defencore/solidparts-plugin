@@ -1,5 +1,5 @@
 {
-  "entry": "insert",
+  "entry": "pick",
   "params": {"part": "ball-bearing", "size": "m6-30"},
   "expect": {"error": "invalid_input"}
 }

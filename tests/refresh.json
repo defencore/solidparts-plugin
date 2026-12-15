@@ -1,0 +1,5 @@
+{
+  "entry": "refresh",
+  "params": {},
+  "expect": {"error": "invalid_input"}
+}
