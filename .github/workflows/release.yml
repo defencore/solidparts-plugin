@@ -53,9 +53,25 @@ jobs:
       - name: Test the catalog and release tools
         if: steps.plan.outputs.version
         run: python3 -m unittest discover -s tools -p 'test_*.py'
-      - name: Download and validate the published catalog
+      - name: Find the latest successful solidparts.io deployment
         if: steps.plan.outputs.version
-        run: python3 tools/catalog.py
+        id: site
+        run: |
+          url='https://api.github.com/repos/defencore/solidparts/actions/workflows/pages.yml/runs?branch=main&event=push&status=success&per_page=1'
+          sha=$(curl -fsSL --retry 3 "$url" | jq -er '.workflow_runs[0].head_sha | select(test("^[0-9a-f]{40}$"))')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Fetch the model files in one checkout
+        if: steps.plan.outputs.version
+        uses: actions/checkout@v4
+        with:
+          repository: defencore/solidparts
+          ref: ${{ steps.site.outputs.sha }}
+          path: site-source
+          sparse-checkout: catalog
+          persist-credentials: false
+      - name: Validate the published catalog against the deployed models
+        if: steps.plan.outputs.version
+        run: python3 tools/catalog.py --source-catalog site-source/catalog
       - name: Build and test the plugin in SolidCraft
         if: steps.plan.outputs.version
         env:

@@ -79,6 +79,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(second["model"][0], first["model"][1])
         self.assertEqual(second["model"][2], 0)
 
+    def test_deployed_sources_match_the_published_index(self):
+        for size in self.item["variants"]:
+            data = (self.site / size["model"]).read_bytes()
+            size["preview"] = "data/pin/" + hashlib.sha256(b"obj-v5" + data).hexdigest()[:20] + ".bin"
+        self.index.write_text(json.dumps(self.source))
+        catalog.build(self.site, self.out)
+        root = self.site / "checkout/catalog"
+        (root / "parts").mkdir(parents=True)
+        target = self.folder.rename(root / "parts/pin")
+        output = self.site / "from-source"
+        catalog.build(self.site, output, source_catalog=root)
+        for file in ("catalog.json", "models.bin", "images/pin.webp", "catalog.sha256"):
+            self.assertEqual((output / file).read_bytes(), (self.out / file).read_bytes())
+        write_design(target / "short.sc", "changed")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            catalog.build(self.site, output, source_catalog=root)
+
     def test_digest_does_not_require_assets(self):
         (self.folder / "tool.sc").unlink()
         catalog.build(self.site, self.out, index_only=True)

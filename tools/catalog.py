@@ -170,19 +170,24 @@ def pack(catalog, assets, output):
                     size[field] = locations[size[field]]
 
 
-def build(site, out, index_only=False, cache=None):
+def build(site, out, index_only=False, cache=None, source_catalog=None):
     source = read(site, INDEX, 16 * MIB)
     digest = hashlib.sha256(source).hexdigest()
-    catalog = select(json.loads(source))
+    published = json.loads(source)
+    catalog = select(published)
     out.mkdir(parents=True, exist_ok=True)
     if not index_only:
+        # The site flattens catalog/<group>/<part>/ into data/<part>/.
+        # Only use paths and identifiers validated by select().
         paths = {}
         for item in catalog["items"]:
-            paths[item["image"]] = None
+            paths[item["image"]] = item["group"]
             for size in item["variants"]:
-                paths.update(dict.fromkeys(size[k] for k in MODELS if k in size))
+                paths.update({size[k]: item["group"] for k in MODELS if k in size})
 
         def fetch(path):
+            if source_catalog is not None:
+                return read(source_catalog, Path(paths[path]) / path.removeprefix("data/"))
             target = cache / digest / path if cache else None
             if target and target.is_file():
                 return read(cache / digest, path)
@@ -205,6 +210,15 @@ def build(site, out, index_only=False, cache=None):
                 total += len(raw)
                 check(total <= 256 * MIB, "Catalog assets exceed the build size limit")
                 assets[path] = raw
+        if source_catalog is not None:
+            # SolidParts tools/meshes.mjs names each preview with the versioned
+            # SHA-256 prefix of the native design. Reject a different deployment.
+            for item in published["items"]:
+                for size in item["variants"]:
+                    path = size["model"]
+                    fingerprint = hashlib.sha256(b"obj-v5" + assets[path]).hexdigest()[:20]
+                    check(Path(size["preview"]).stem == fingerprint,
+                          f"{path} does not match the published SolidParts preview")
         if read(site, INDEX, 16 * MIB) != source:
             raise CatalogChanged("The catalog changed during the build. Retry.")
         images = out / "images"
@@ -239,15 +253,16 @@ def build_remote(out, cache=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, help="Read from a local copy of the built website")
+    parser.add_argument("--source-catalog", type=Path, help="Read assets from the deployed SolidParts catalog tree")
     parser.add_argument("--out", type=Path, default=Path("build"))
     parser.add_argument("--cache", type=Path, help="Reuse asset downloads by catalog digest")
     parser.add_argument("--index-only", action="store_true", help="Only write the source digest")
     args = parser.parse_args()
     try:
-        if args.site is None and not args.index_only:
+        if args.site is None and not args.index_only and args.source_catalog is None:
             build_remote(args.out, args.cache)
         else:
-            build(args.site, args.out, args.index_only, args.cache)
+            build(args.site, args.out, args.index_only, args.cache, args.source_catalog)
     except Exception as exc:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             message = str(exc).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

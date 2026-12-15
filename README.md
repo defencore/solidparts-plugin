@@ -105,6 +105,8 @@ The [workflow](.github/workflows/release.yml) runs tests on pull requests. On ma
 
 The build validates the host's archive, image, component and dialog limits. A failed build leaves the previous release available. Models are grouped in independently compressed Zstandard frames so the plugin decodes only the selected block. The source repository contains the builder and plugin code. The generated catalog and models are distributed in release packages.
 
+The workflow reads the index from solidparts.io and fetches catalog files from the site's last successful deployment commit. It verifies each part model against the fingerprint in the public index before packaging. Local builds and Sync still download directly from the site.
+
 ### SolidCraft Workshop
 
 For the first listing, a repository admin can open [Publish → List from GitHub](https://workshop.solidcraft.io/publish), enter `defencore/solidparts-plugin` and choose **Check repository**. The [Workshop manifest](solidcraft-workshop.json) points to the tested ZIP and the cover at the release tag. The optional sync client is distributed separately.
