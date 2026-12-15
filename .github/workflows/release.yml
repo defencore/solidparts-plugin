@@ -53,19 +53,27 @@ jobs:
       - name: Test the catalog and release tools
         if: steps.plan.outputs.version
         run: python3 -m unittest discover -s tools -p 'test_*.py'
-      - name: Find the latest successful solidparts.io deployment
+      - name: Prefer the latest successful solidparts.io deployment
         if: steps.plan.outputs.version
         id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          url='https://api.github.com/repos/defencore/solidparts/actions/workflows/pages.yml/runs?branch=main&event=push&status=success&per_page=1'
-          sha=$(curl -fsSL --retry 3 "$url" | jq -er '.workflow_runs[0].head_sha | select(test("^[0-9a-f]{40}$"))')
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          endpoint='repos/defencore/solidparts/actions/workflows/pages.yml/runs?branch=main&event=push&status=success&per_page=1'
+          # The public workflow API may be throttled or unavailable to this
+          # repository's token. The fingerprint check below applies to both refs.
+          if sha=$(gh api "$endpoint" --jq '.workflow_runs[0].head_sha') && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ref=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Pages run unavailable. Checking catalog on main against the live index."
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
       - name: Fetch the model files in one checkout
         if: steps.plan.outputs.version
         uses: actions/checkout@v4
         with:
           repository: defencore/solidparts
-          ref: ${{ steps.site.outputs.sha }}
+          ref: ${{ steps.site.outputs.ref }}
           path: site-source
           sparse-checkout: catalog
           persist-credentials: false
