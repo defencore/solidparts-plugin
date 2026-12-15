@@ -56,7 +56,7 @@ fn record(range: &Value) -> Result<Value> {
 
 fn family(params: &Value) -> Result<Value> {
     let index = parse(INDEX)?;
-    let id = params["part"]
+    let id = params[live::part_field(params)]
         .as_str()
         .ok_or_else(|| invalid("part", "Choose a component."))?;
     record(
@@ -81,7 +81,9 @@ fn dialog(params: &Value) -> Result<Value> {
     let state = live::active()?;
     let mut fields = live::picker(params, &state)?;
     let mut params = params.clone();
-    if params["part"] == "__new" && params["fresh"].as_str().unwrap_or_default().is_empty() {
+    if params[live::part_field(&params)] == "__new"
+        && params["fresh"].as_str().unwrap_or_default().is_empty()
+    {
         params["fresh"] = fields["fresh"]["default"].clone();
     }
     let key = live::id(&params, &state)?;

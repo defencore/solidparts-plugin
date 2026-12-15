@@ -4,7 +4,9 @@ from PIL import Image
 
 
 IMAGE = "x-solidcraft-image"
-PICTURE_LIMIT = 256
+# The installer caps the whole ZIP at 256 entries. Reserve plugin.json,
+# solidparts.svg and solidparts.wasm before allocating any PNGs.
+PICTURE_LIMIT = 256 - 3
 
 # Keep the most recognisable shapes visible even when the site's sort order changes.
 # Other categories use the first part in each branch of the catalog.
@@ -28,11 +30,42 @@ SHORT = {
 }
 
 
+def picture_groups(catalog):
+    """Keep a separate choice per part, sharing only artwork within the same category."""
+    items = catalog["items"]
+    by_group = {}
+    for item in items:
+        by_group.setdefault(item["group"], []).append(item)
+    # Leave space for All parts and the parent categories. Combine the last
+    # few items of the fullest groups first, preserving featured products.
+    parents = {g["parent"] for g in catalog["groups"] if g["parent"]}
+    target = PICTURE_LIMIT - 1 - len(parents)
+    count = len(items)
+    if count > target:
+        featured = {key for keys in FEATURED.values() for key in keys}
+        for group in by_group.values():
+            group.sort(key=lambda item: item["id"] not in featured)
+    while count > target:
+        group = max(by_group.values(), key=len, default=[])
+        if len(group) < 2:
+            # Category covers can reuse a part image if there is no room.
+            if count > PICTURE_LIMIT:
+                raise ValueError("Too many categories to illustrate within the SolidCraft ZIP limit")
+            break
+        size = min(len(group), 4, count - target + 1)
+        yield group[-size:]
+        del group[-size:]
+        count -= size - 1
+    for group in by_group.values():
+        for item in group:
+            yield [item]
+
+
 def montage(package, name, images):
     """Center each product in a cell, preserving its aspect ratio and transparency."""
     canvas = Image.new("RGBA", (320, 320))
     for index, image in enumerate(images):
-        with Image.open(package / image) as source:
+        with Image.open(image) as source:
             tile = source.convert("RGBA")
         tile = tile.crop(tile.getbbox())
         tile.thumbnail((144, 144), Image.Resampling.LANCZOS)
@@ -67,7 +100,7 @@ def choices(catalog, parts, package):
         # Reuse existing images for leaves and when the host's picture budget is full.
         image = images[0]
         if remaining > 0 and len(images) > 1 and (key == "all" or key in parents):
-            image = montage(package, len(result), images)
+            image = montage(package, len(result), [package / path for path in images])
             remaining -= 1
         label = SHORT.get(group["name"], group["name"])
         result.append({"const": key, "title": f"{label} · {len(members)}", IMAGE: image})

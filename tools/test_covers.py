@@ -57,3 +57,22 @@ class CoverTests(unittest.TestCase):
                 rows = covers.choices(self.catalog, self.parts, self.package)
             self.assertEqual(len({row[covers.IMAGE] for row in rows} - used), extra)
             self.assertEqual(rows[0][covers.IMAGE] not in used, bool(extra))
+
+    def test_merge_only_the_overflow_and_keep_featured_individual(self):
+        items = [{"id": key, "group": "motion/gears"}
+                 for key in ["a", "b", "c", "d", "spur-gear"]]
+        data = {"items": items, "groups": [{"id": "motion/gears", "parent": "motion"}]}
+        for limit, expected in [(7, []), (6, [2]), (5, [3]), (4, [4])]:
+            with self.subTest(limit=limit), patch.object(covers, "PICTURE_LIMIT", limit):
+                groups = list(covers.picture_groups(data))
+                self.assertEqual([len(g) for g in groups if len(g) > 1], expected)
+                self.assertIn([items[-1]], groups)
+                self.assertCountEqual([item for g in groups for item in g], items)
+
+    def test_never_share_artwork_across_categories(self):
+        # One render per leaf is sufficient when no room remains for extra covers.
+        with patch.object(covers, "PICTURE_LIMIT", 3):
+            self.assertEqual(len(list(covers.picture_groups(self.catalog))), 3)
+        with patch.object(covers, "PICTURE_LIMIT", 2):
+            with self.assertRaisesRegex(ValueError, "ZIP limit"):
+                list(covers.picture_groups(self.catalog))

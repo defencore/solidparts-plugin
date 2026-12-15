@@ -210,8 +210,17 @@ mod tests {
 
     #[test]
     fn every_listed_size_and_mode_has_matching_geometry() {
-        let all = search(&json!({"limit": 256})).unwrap();
-        for row in all["items"].as_array().unwrap() {
+        let mut families = Vec::new();
+        loop {
+            let page = search(&json!({"limit": 256, "offset": families.len()})).unwrap();
+            let rows = page["items"].as_array().unwrap();
+            families.extend_from_slice(rows);
+            if page["total"] == families.len() {
+                break;
+            }
+            assert!(!rows.is_empty());
+        }
+        for row in families {
             let params = json!({"part": row["id"], "limit": 256});
             let choices = sizes(&params).unwrap();
             assert_eq!(choices["total"], row["size_count"]);

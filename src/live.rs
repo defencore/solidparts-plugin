@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 const BASE: &str = include_str!("../build/catalog.sha256");
 const GROUPS: &str = include_str!("../build/groups.json");
+type Pages<'a> = std::collections::BTreeMap<&'a str, Vec<(&'a str, &'a str)>>;
 
 fn bad() -> PluginError {
     PluginError::Unsupported(
@@ -121,8 +122,16 @@ pub fn matches(group: &str, category: &str) -> bool {
             .is_some_and(|s| s.starts_with('/'))
 }
 
+// SolidCraft omits the hidden page fields. API calls always use "part".
+pub fn part_field(params: &Value) -> &str {
+    params
+        .as_object()
+        .and_then(|object| object.keys().find(|k| k.starts_with("part_")))
+        .map_or("part", String::as_str)
+}
+
 pub fn id<'a>(params: &'a Value, state: &'a Value) -> Result<&'a str> {
-    let part = params["part"]
+    let part = params[part_field(params)]
         .as_str()
         .ok_or_else(|| invalid("part", "Choose a part."))?;
     if part != "__new" {
@@ -138,8 +147,11 @@ pub fn id<'a>(params: &'a Value, state: &'a Value) -> Result<&'a str> {
 // filtered out by its category makes SolidCraft discard the entire patch.
 pub fn picker(params: &Value, state: &Value) -> Result<Value> {
     let category = params["category"].as_str().unwrap_or("all");
-    let groups: Vec<(&str, &str)> = serde_json::from_str(GROUPS).map_err(|_| bad())?;
+    let field = part_field(params);
+    let groups: Pages = serde_json::from_str(GROUPS).map_err(|_| bad())?;
     let mut allowed: Vec<_> = groups
+        .get(field)
+        .ok_or_else(bad)?
         .iter()
         .filter_map(|(id, g)| {
             let missing = state["absent"]
@@ -161,13 +173,13 @@ pub fn picker(params: &Value, state: &Value) -> Result<Value> {
         .collect();
     if !arrivals.is_empty() {
         allowed.push("__new");
-        if params["part"] == "__new" {
+        if params[field] == "__new" {
             patch["fresh"] = json!({"choices":arrivals,"default":arrivals[0]["const"]});
         }
     }
-    patch["part"] = json!({"choices":allowed});
-    if !arrivals.is_empty() && params["part"] != "__new" {
-        patch["part"]["hint"] = json!(format!(
+    patch[field] = json!({"choices":allowed});
+    if !arrivals.is_empty() && params[field] != "__new" {
+        patch[field]["hint"] = json!(format!(
             "New arrivals · {}. Search for “New” in Part.",
             arrivals.len()
         ));
@@ -259,6 +271,29 @@ pub fn model(rev: &str, location: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_page_supports_bundled_and_synced_selections() {
+        let pages: Pages = serde_json::from_str(GROUPS).unwrap();
+        let state = json!({"fresh":["test-new"], "changes":{"test-new":["New", "motion"]}});
+        for (field, rows) in pages {
+            let key = rows.last().unwrap().0;
+            let mut params = json!({(field):key});
+            let fields = crate::dialog(&params).unwrap();
+            let choices = fields[field]["choices"].as_array().unwrap();
+            assert_eq!(choices.len(), rows.len());
+            assert_eq!(choices.last().unwrap(), key);
+            assert_eq!(id(&params, &state).unwrap(), key);
+            params[field] = json!("__new");
+            let patch = picker(&params, &state).unwrap();
+            let options = patch[field]["choices"].as_array().unwrap();
+            assert!(options.len() <= 256);
+            assert_eq!(options.last().unwrap(), "__new");
+            assert_eq!(patch["fresh"]["default"], "test-new");
+            assert_eq!(id(&params, &state).unwrap(), "test-new");
+        }
+    }
+
     #[test]
     fn only_cache_menu_changes_and_validate_identifiers() {
         let family = json!(["Washer", "fastening/washers", [["m6", "M6", "e--"]]]);

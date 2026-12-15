@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "solidparts",
+  "name": "SolidParts",
+  "kind": "plugin",
+  "version": "1.0.3",
+  "licence": "SolidCraft-Personal-Use",
+  "min_app_version": "0.63.0",
+  "summary": "Browse an illustrated parts library and insert parametric fasteners, bearings, gears and assemblies into SolidCraft.",
+  "description": "README.md",
+  "category": "parts",
+  "tags": [
+    "parametric",
+    "library",
+    "fasteners",
+    "bearings",
+    "gears",
+    "assemblies",
+    "mcp"
+  ],
+  "permissions": [
+    "commands:file",
+    "files:read",
+    "settings"
+  ],
+  "files": [
+    {
+      "asset": "solidparts.zip",
+      "role": "package"
+    },
+    {
+      "path": "assets/workshop-cover.png",
+      "role": "image"
+    }
+  ]
+}

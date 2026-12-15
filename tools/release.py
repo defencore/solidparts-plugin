@@ -13,6 +13,11 @@ from catalog import SITE_URL
 
 
 ARCHIVE = Path("dist/solidparts.zip")
+WORKSHOP = Path("solidcraft-workshop.json")
+
+
+def release_marker(tree, catalog):
+    return f"<!-- solidparts tree={tree} catalog={catalog} -->"
 
 
 def next_version(releases, tags, marker, force=False):
@@ -68,14 +73,43 @@ def verify(release, version, digests):
         raise RuntimeError("The GitHub release does not match the tested SolidParts package and sync client")
 
 
-def publish(version, marker):
+def workshop_commit(sha, tree, plugin):
+    """Keep the default branch and the release tag on the same Workshop manifest."""
+    listing = json.loads(WORKSHOP.read_bytes())
+    packages = [f for f in listing["files"] if f["role"] == "package"]
+    if (listing["kind"] != "plugin" or listing["id"] != plugin["id"]
+            or listing["name"] != plugin["name"]
+            or listing["min_app_version"] != plugin["min_host_version"]
+            or packages != [{"asset": ARCHIVE.name, "role": "package"}]):
+        raise RuntimeError("The Workshop listing does not match the tested plugin")
+    version = plugin["version"]
+    if listing["version"] == version:
+        return sha, tree
+
+    # Scheduled catalog updates also get a new release. Write only the version,
+    # using the tested commit as the parent so a concurrent push cannot be lost.
+    listing["version"] = version
+    content = json.dumps(listing, ensure_ascii=False, indent=2) + "\n"
+    tree = github("git/trees", method="POST", data={
+        "base_tree": tree, "tree": [{"path": WORKSHOP.name, "mode": "100644",
+                                    "type": "blob", "content": content}],
+    })["sha"]
+    sha = github("git/commits", method="POST", data={
+        "message": f"Update SolidParts Workshop listing to {version}",
+        "tree": tree, "parents": [sha],
+    })["sha"]
+    github("git/refs/heads/main", method="PATCH", data={"sha": sha, "force": False})
+    return sha, tree
+
+
+def publish(version, tree, catalog):
     repo = os.environ["GITHUB_REPOSITORY"]
     sha = os.environ["GITHUB_SHA"]
     if github("git/ref/heads/main")["object"]["sha"] != sha:
         print("A newer commit is on main. Skipping this build.")
         return
     # Recheck with the digest of the catalog actually packaged by the build job.
-    candidate = plan(marker)
+    candidate = plan(release_marker(tree, catalog))
     if not candidate:
         print("This catalog and source have already been published.")
         return
@@ -88,6 +122,8 @@ def publish(version, marker):
         raise RuntimeError("Unexpected plugin identity, version or update repository")
     files = [ARCHIVE, ARCHIVE.with_name("solidparts-sync.pyz")]
     digests = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    sha, tree = workshop_commit(sha, tree, manifest)
+    marker = release_marker(tree, catalog)
     tag = f"v{version}"
     draft = github("releases", method="POST", data={
         "tag_name": tag, "target_commitish": sha, "name": f"SolidParts {version}",
@@ -122,11 +158,10 @@ def main(action):
     if not re.fullmatch(r"[0-9a-f]{64}", catalog):
         raise ValueError("Invalid catalog digest")
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
-    marker = f"<!-- solidparts tree={tree} catalog={catalog} -->"
     if action == "plan":
-        print(f"version={plan(marker)}")
+        print(f"version={plan(release_marker(tree, catalog))}")
     elif action == "publish":
-        publish(os.environ["VERSION"], marker)
+        publish(os.environ["VERSION"], tree, catalog)
     else:
         raise ValueError(action)
 

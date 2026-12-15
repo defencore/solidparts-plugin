@@ -2,6 +2,8 @@
 
 Browse [SolidParts](https://solidparts.io/) in SolidCraft and insert a component into the active design. The plugin includes native parts, assemblies, mounting tools and the catalog's original product renders. The entire library works offline after installation.
 
+The SolidParts plugin and its bundled catalog are for personal use under `SolidCraft-Personal-Use`.
+
 ## Install
 
 Use SolidCraft desktop 0.63.0 or later. In **Settings → Plugins → Install Plugin from URL**, paste the repository address.
@@ -17,7 +19,7 @@ If your edition does not offer URL installation, download **solidparts.zip** fro
 ## Insert and edit a part
 
 1. Open a design and choose **Model → Plugins → SolidParts**. The insert form opens directly.
-2. Click **Category** for a searchable grid of illustrated categories, or leave **All parts** selected. Click **Part** to see product pictures and a larger preview. Search by name or standard, for example `ISO 4762`. SolidCraft 0.63 opens the picture grids when you click the fields.
+2. Click **Category** for a searchable grid of illustrated categories, or leave **All parts** selected. If a category spans multiple pages, choose **Page**. Click **Part** to see product pictures and a larger preview. Search the current page by name or standard, for example `ISO 4762`. In large catalogs some related parts share a picture. Each has its own name and size list.
 3. Choose the **Size**. Turn on **Show specs** for dimensions. Where available, choose the part, the part with its mounting tool, or the tool alone.
 4. Keep **Geometry → Parametric** to edit dimensions later. **Fixed** embeds a snapshot.
 5. For placement away from the active component's origin, enable **Set placement**. Enter offsets and an optional rotation about X, Y or Z. Turn off **Fit view** to keep the camera.
@@ -102,6 +104,12 @@ To check installation from the published GitHub URL in a temporary profile, run 
 The [workflow](.github/workflows/release.yml) runs tests on pull requests. On main, a successful build publishes a stable release with the installable `solidparts.zip` and the optional `solidparts-sync.pyz`. The release job checks GitHub's SHA-256 against the tested bytes before promoting the draft. Use **Run workflow** with **force** to refresh models or pictures that changed without a catalog index change.
 
 The build validates the host's archive, image, component and dialog limits. A failed build leaves the previous release available. Models are grouped in independently compressed Zstandard frames so the plugin decodes only the selected block. The source repository contains the builder and plugin code. The generated catalog and models are distributed in release packages.
+
+### SolidCraft Workshop
+
+For the first listing, a repository admin can open [Publish → List from GitHub](https://workshop.solidcraft.io/publish), enter `defencore/solidparts-plugin` and choose **Check repository**. The [Workshop manifest](solidcraft-workshop.json) points to the tested ZIP and the cover at the release tag. The optional sync client is distributed separately.
+
+The release workflow updates the manifest version on `main` before tagging a new release. It uses a fast-forward update so a concurrent change to `main` stops publication. After the first listing, Workshop can pick up new releases automatically. See the [publishing guide](https://workshop.solidcraft.io/docs/publishing) for details.
 
 ### Sources
 

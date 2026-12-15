@@ -15,6 +15,45 @@ def record(tag, **overrides):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_workshop_listing_and_cover(self):
+        from PIL import Image
+
+        listing = json.loads(release.WORKSHOP.read_bytes())
+        self.assertEqual(listing["schema"], 1)
+        self.assertEqual(listing["licence"], "SolidCraft-Personal-Use")
+        self.assertRegex(listing["version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(set(listing["permissions"]), {"files:read", "commands:file", "settings"})
+        self.assertTrue(4 <= len(listing["summary"]) <= 160)
+        self.assertTrue(Path(listing["description"]).is_file())
+        self.assertEqual([f["role"] for f in listing["files"]], ["package", "image"])
+        cover = Path(listing["files"][1]["path"])
+        self.assertLess(cover.stat().st_size, 10_000_000)
+        with Image.open(cover) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertEqual(image.width * 3, image.height * 4)
+            image.verify()
+
+    @patch("release.github")
+    def test_workshop_tracks_the_tag_without_overwriting_a_newer_main(self, api):
+        listing = json.loads(release.WORKSHOP.read_bytes())
+        plugin = {"id": "solidparts", "name": "SolidParts", "min_host_version": "0.63.0",
+                  "version": listing["version"]}
+        self.assertEqual(release.workshop_commit("head", "tree", plugin), ("head", "tree"))
+        with self.assertRaises(RuntimeError):
+            release.workshop_commit("head", "tree", dict(plugin, min_host_version="0.99.0"))
+        api.assert_not_called()
+        api.side_effect = [{"sha": "newtree"}, {"sha": "newhead"}, {}]
+        new = dict(plugin, version="9.9.9")
+        self.assertEqual(release.workshop_commit("head", "tree", new), ("newhead", "newtree"))
+        tree, commit, ref = api.call_args_list
+        self.assertEqual(tree.kwargs["data"]["base_tree"], "tree")
+        change, = tree.kwargs["data"]["tree"]
+        self.assertEqual(change["path"], "solidcraft-workshop.json")
+        self.assertEqual(json.loads(change["content"]), dict(listing, version=new["version"]))
+        self.assertEqual(commit.kwargs["data"]["parents"], ["head"])
+        self.assertEqual(ref.args[0], "git/refs/heads/main")
+        self.assertEqual(ref.kwargs["data"], {"sha": "newhead", "force": False})
+
     def test_new_repository(self):
         self.assertEqual(release.next_version([], [], "new"), "1.0.0")
 
@@ -45,7 +84,8 @@ class ReleaseTests(unittest.TestCase):
             archive = Path(folder, "solidparts.zip")
             with zipfile.ZipFile(archive, "w") as package:
                 package.writestr("plugin.json", json.dumps({
-                    "id": "solidparts", "version": "1.0.0", "updates": {"github": "owner/plugin"}
+                    "id": "solidparts", "name": "SolidParts", "min_host_version": "0.63.0",
+                    "version": "1.0.0", "updates": {"github": "owner/plugin"}
                 }))
             digest = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
             asset = {"name": archive.name, "state": "uploaded", "digest": digest}
@@ -53,15 +93,18 @@ class ReleaseTests(unittest.TestCase):
             helper.write_bytes(b"Test client")
             client = dict(asset, name=helper.name, digest="sha256:" + hashlib.sha256(helper.read_bytes()).hexdigest())
             draft = record("v1.0.0", id=1, assets=[asset, client], draft=True)
-            initial = [{"object": {"sha": "sha"}}, [], [], {"id": 1}]
+            initial = [{"object": {"sha": "sha"}}, [], [], {"sha": "newtree"}, {"sha": "newhead"}, {}, {"id": 1}]
             with patch.object(release, "ARCHIVE", archive), patch("builtins.print"):
                 api.side_effect = initial + [dict(draft, assets=[])]
                 with self.assertRaises(RuntimeError):
-                    release.publish("1.0.0", "marker")
+                    release.publish("1.0.0", "tree", "catalog")
                 self.assertEqual(api.call_args.kwargs, {})
                 upload.reset_mock()
                 api.side_effect = initial + [draft, dict(draft, draft=False, html_url="url")]
-                release.publish("1.0.0", "marker")
+                release.publish("1.0.0", "tree", "catalog")
+                draft_data = api.call_args_list[-3].kwargs["data"]
+                self.assertEqual(draft_data["target_commitish"], "newhead")
+                self.assertIn(release.release_marker("newtree", "catalog"), draft_data["body"])
                 upload.assert_called_once()
                 api.assert_called_with("releases/1", method="PATCH", data={"draft": False, "make_latest": "true"})
 

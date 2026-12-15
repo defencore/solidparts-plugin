@@ -45,7 +45,8 @@ def classify_models(items):
     for item in items:
         for variant in item["variants"]:
             feed.classify(variant, load)
-    (BUILD / "groups.json").write_bytes(compact([[i["id"], i["group"]] for i in items]))
+    groups = {key: [[i["id"], i["group"]] for i in page] for key, page in part_pages(items).items()}
+    (BUILD / "groups.json").write_bytes(compact(groups))
     (BUILD / "menu.json").write_bytes(compact(feed.menu(items)))
 
 
@@ -74,36 +75,87 @@ def make_index(items):
     (BUILD / "records.bin").write_bytes(records)
 
 
-def picture(item):
-    name = f'pictures/{item["id"]}.png'
-    path = BUILD / "images" / (item["id"] + Path(item["image"]).suffix)
-    with Image.open(path) as source:
-        source.thumbnail((320, 320), Image.Resampling.LANCZOS)
-        source.save(PACKAGE / name, "PNG")
-    return name
+def pictures(catalog):
+    paths = {}
+    for group in covers.picture_groups(catalog):
+        images = [BUILD / "images" / (item["id"] + Path(item["image"]).suffix) for item in group]
+        key = group[0]["id"]
+        if len(group) == 1:
+            name = f"pictures/{key}.png"
+            with Image.open(images[0]) as source:
+                source.thumbnail((320, 320), Image.Resampling.LANCZOS)
+                source.save(PACKAGE / name, "PNG")
+        else:
+            name = covers.montage(PACKAGE, f"parts-{key}", images)
+        for item in group:
+            paths[item["id"]] = name
+    return paths
 
 
-def menu(catalog):
+def part_pages(items):
+    # SolidCraft validates only the first 256 oneOf constants. Leave one slot
+    # on every page for synced families and keep whole branches together.
+    limit = 255
+    branches = {}
+    for item in items:
+        branches.setdefault(item["group"].split("/")[0], []).append(item)
+    pages = [[]]
+    for branch in branches.values():
+        for start in range(0, len(branch), limit):
+            chunk = branch[start:start + limit]
+            if len(pages[-1]) + len(chunk) > limit:
+                pages.append([])
+            pages[-1].extend(chunk)
+    order = {item["id"]: index for index, item in enumerate(items)}
+    return {("part" if n == 1 else f"part_{n}"): sorted(page, key=lambda i: order[i["id"]])
+            for n, page in enumerate(pages, 1)}
+
+
+def picker_fields(catalog):
     parts = []
+    images = pictures(catalog)
     for item in catalog["items"]:
         groups = item["group"].split("/")
         ancestors = ["/".join(groups[:n + 1]) for n in range(len(groups))]
         title = " · ".join(filter(None, (item["name"], item.get("standard"))))
         parts.append(choice(item["id"], title, **{
-            "x-solidcraft-image": picture(item),
+            "x-solidcraft-image": images[item["id"]],
             "x-solidcraft-when": {"field": "category", "in": ["all", *ancestors]},
         }))
     categories = covers.choices(catalog, parts, PACKAGE)
-    # Only shown if the optional data feed has families outside this release.
-    # Keep a real family first when the host resets a changed category.
-    parts.append(choice("__new", "New arrivals", **{
-        "x-solidcraft-image": categories[0]["x-solidcraft-image"],
-    }))
+    fields = {"category": field("Category", default="all", oneOf=categories)}
+    options = {part["const"]: part for part in parts}
+    pages = part_pages(catalog["items"])
+    # Show the page selector only when the chosen category actually spans pages.
+    sections = {key: sorted({category for item in page
+                             for category in options[item["id"]]["x-solidcraft-when"]["in"]})
+                for key, page in pages.items()}
+    shared = [c["const"] for c in categories if sum(c["const"] in s for s in sections.values()) > 1]
+    if shared:
+        choices = [choice(key, f"{n} · {len(page)} parts", **{
+            "x-solidcraft-when": {"field": "category", "in": sections[key]},
+        }) for n, (key, page) in enumerate(pages.items(), 1)]
+        fields["page"] = field("Page", default="part", oneOf=choices, **{
+            "x-solidcraft-visible-when": {"field": "category", "in": shared},
+        })
+    for key, page in pages.items():
+        rows = [options[item["id"]] for item in page]
+        rows.append(choice("__new", "New arrivals", **{covers.IMAGE: categories[0][covers.IMAGE]}))
+        fields[key] = field("Part", oneOf=rows, default=rows[0]["const"])
+        if shared:
+            conditions = [{"field": "page", "eq": key}]
+            direct = [c for c in sections[key] if c not in shared]
+            if direct:
+                conditions.append({"field": "category", "in": direct})
+            fields[key]["x-solidcraft-visible-when"] = {"any": conditions}
+    fields["fresh"] = field("New part", **{"x-solidcraft-choices": "hook",
+        "x-solidcraft-visible-when": {"any": [{"field": key, "eq": "__new"} for key in pages]}})
+    return fields
+
+
+def menu(catalog):
     properties = {
-        "category": field("Category", default="all", oneOf=categories),
-        "part": field("Part", oneOf=parts, default=parts[0]["const"]),
-        "fresh": field("New part", **{"x-solidcraft-choices": "hook",
-                       "x-solidcraft-visible-when": {"field": "part", "eq": "__new"}}),
+        **picker_fields(catalog),
         "size": field("Size", **{"x-solidcraft-choices": "hook"}),
         "mode": field("Insert", default="model", oneOf=[
             choice("model", "Part only"),
@@ -143,7 +195,7 @@ def manifest(catalog, version):
     print(f"Packaging {parts} component families and {sizes_count} sizes.", flush=True)
     picker = menu(catalog)
     api_fields = {k: prop for k, prop in picker["properties"].items()
-                  if k not in ("part", "size", "fresh", "category")}
+                  if k not in ("part", "size", "fresh", "category", "page") and not k.startswith("part_")}
     api_fields.update(part=field("Part"), size=field("Size"), category=field("Category"))
 
     def api(name, effect, description, fields):
