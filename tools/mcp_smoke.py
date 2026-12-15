@@ -2,7 +2,7 @@
 
 from itertools import count
 import json
-from math import isclose
+from math import atan2, degrees, hypot, isclose
 import os
 from pathlib import Path
 import subprocess
@@ -48,6 +48,11 @@ def parameters(result):
     return {row["name"]: row for row in result["parameters"]}
 
 
+def center(body, axis):
+    box = body["bbox"]
+    return (box["min"][axis] + box["max"][axis]) / 2
+
+
 def check_copies(call, parts, reject):
     washer = {"part": "flat-washer", "size": "m6"}
 
@@ -57,8 +62,8 @@ def check_copies(call, parts, reject):
         bodies = sorted(model["bodies"], key=lambda body: body["bbox"]["min"][0])
         for index, (body, height) in enumerate(zip(bodies, heights, strict=True)):
             box = body["bbox"]
-            center = (box["min"][0] + box["max"][0]) / 2
-            smoke.check(isclose(center, 20 * index, abs_tol=1e-6), f"Unexpected washer position {center}")
+            x = center(body, 0)
+            smoke.check(isclose(x, 20 * index, abs_tol=1e-6), f"Unexpected washer position {x}")
             actual = box["max"][2] - box["min"][2]
             smoke.check(body["closed"] and isclose(actual, height, abs_tol=1e-6),
                         f"Washer height {actual}, expected {height}")
@@ -90,6 +95,57 @@ def check_copies(call, parts, reject):
     check_heights(2, 2.5)
 
 
+def check_drives(call, parts):
+    # The calculated center distance alone cannot tell whether the driven body moved.
+    pair = parts("insert", part="spur-gear-pair", size="m1-5-z20-z40", require_editable=True)
+    parts("configure", component=pair["component"], changes={"Ratio": 1.5})
+    bodies = call("measure")["bodies"]
+    smoke.check(len(bodies) == 2 and isclose(max(center(b, 0) for b in bodies), 37.5, abs_tol=1e-5),
+                "Expected a 37.5 mm center distance for 20 and 30 teeth at module 1.5")
+    tree = call("call_command", id="component.list", params={"compact": True})
+    output = next(c for c in tree["components"] if c["parent"] == pair["component"]
+                  and c["name"] == "Output wheel")
+    # Column-major local transform. Half a tooth of phase is 180° / 30 teeth.
+    x_axis = output["occurrences"][0]["transform"][0]
+    phase = degrees(atan2(x_axis[1], x_axis[0]))
+    smoke.check(isclose(phase, 6, abs_tol=1e-6), f"Output gear phase {phase}°, expected 6°")
+
+    # An edited ratio must also affect real motion in the opposite direction.
+    source, follower = pair["joints"]
+    smoke.check(source["control"] == "input" and follower["control"] == "linked",
+                "Input and linked joints must be distinguishable")
+    call("call_command", id="joint.drive", params={"joint": source["id"], "value": 30})
+    joints = call("call_command", id="joint.list", params={})
+    driven = next(j for j in joints["joints"] if j["id"] == follower["id"])
+    smoke.check(isclose(driven["values"][0]["value"], -20, abs_tol=1e-6)
+                and not joints["errors"] and not joints["conflicts"], "Gear motion lost the edited ratio")
+    call("call_command", id="edit.undo", params={})
+    call("call_command", id="edit.undo", params={})
+    call("call_command", id="edit.undo", params={})
+
+    parts("insert", part="v-belt-drive", size="d50-r1p5-w10-c125", require_editable=True,
+          changes={"CenterDistance": "144 mm"})
+    belt = call("measure")["bodies"]
+    smoke.check(len(belt) == 3 and isclose(max(center(b, 0) for b in belt), 144, abs_tol=1e-5),
+                "Driven pulley did not follow the insertion override")
+    call("call_command", id="edit.undo", params={})
+
+
+def check_planets(call, radius, width):
+    gears = [body for body in call("measure")["bodies"] if body["bbox"]["min"][0] > 50]
+    smoke.check(len(gears) == 5 and all(body["closed"] and isclose(body["bbox"]["max"][2], width)
+                                        for body in gears), "Expected five rebuilt planetary gears")
+    # Ring and sun stay at the translated origin. All three planet centers must
+    # move with the pitch radius when the active tooth counts change.
+    smoke.check(any(isclose(center(b, 0), 100 + radius, abs_tol=1e-5)
+                    and isclose(center(b, 1), 0, abs_tol=1e-5) for b in gears),
+                "The carrier rotated away from its original phase")
+    radii = sorted(hypot(center(body, 0) - 100, center(body, 1)) for body in gears)
+    smoke.check(all(isclose(r, expected, abs_tol=1e-5)
+                    for r, expected in zip(radii, [0, 0, radius, radius, radius], strict=True)),
+                f"Planetary gear radii {radii}, expected all three planets at {radius} mm")
+
+
 def check_mechanism(call, parts, reject):
     gear = {"part": "planetary-gear-set", "size": "m1-s18-p18-r54"}
     design = parts("describe", **gear)
@@ -99,13 +155,14 @@ def check_mechanism(call, parts, reject):
                 "Missing planetary ratio choices or unlocked derived dimension")
     inserted = parts("insert", **gear, require_editable=True, position=True, x=100)
     target = inserted["component"]
+    check_planets(call, 18, 6)
+    smoke.check(design["joints"][0]["control"] == "input" and len(inserted["joints"]) == 5,
+                "Missing joint controls on planetary gear set")
     changed = parts("configure", component=target, changes={"Ratio": 3.5, "FaceWidth": "8 mm"})
     values = parameters(changed)
     smoke.check(values["Ratio"]["value"] == 3.5 and values["SunTeeth"]["value"] == 24
                 and values["FaceWidth"]["value"] == 8, "Planetary edits did not propagate")
-    gears = [body for body in call("measure")["bodies"] if body["bbox"]["min"][0] > 50]
-    smoke.check(len(gears) == 5 and all(body["closed"] and isclose(body["bbox"]["max"][2], 8)
-                                        for body in gears), "Expected five rebuilt planetary gears")
+    check_planets(call, 21, 8)
     reject("configure", component=target, changes={"SunTeeth": 20})
     reject("configure", component=target, changes={"Ratio": 99, "FaceWidth": "9 mm"})
     live = parameters(parts("parameters", component=target))
@@ -115,9 +172,10 @@ def check_mechanism(call, parts, reject):
     restored = parameters(parts("parameters", component=target))
     smoke.check(restored["Ratio"]["value"] == 4 and restored["SunTeeth"]["value"] == 18
                 and restored["FaceWidth"]["value"] == 6, "Batch edit was not a single undo step")
+    check_planets(call, 18, 6)
 
 
-def check_reopened(parts):
+def check_reopened(call, parts):
     # A new headless process must rediscover bindings from the design alone.
     rows = parts("instances")["instances"]
     smoke.check(len(rows) == 3, "Expected two washers and a gear set after reopening")
@@ -125,8 +183,13 @@ def check_reopened(parts):
                for row in rows if row["part"] == "flat-washer"]
     smoke.check(sorted(washers) == [2, 2.5], "Washer edits did not survive reopening")
     gear = next(row["component"] for row in rows if row["part"] == "planetary-gear-set")
+    check_planets(call, 18, 6)
     changed = parts("configure", component=gear, changes={"Ratio": 3.5})
     smoke.check(parameters(changed)["SunTeeth"]["value"] == 24, "Reopened gear lost its rules")
+    live = {j["id"]: j["name"] for j in call("call_command", id="joint.list", params={})["joints"]}
+    smoke.check(len(changed["joints"]) == 5 and all(live[j["id"]] == j["actual"] for j in changed["joints"]),
+                "Reopened gear lost its joint IDs")
+    check_planets(call, 21, 6)
 
 
 def exercise(server, model, reopen):
@@ -164,7 +227,7 @@ def exercise(server, model, reopen):
         clientInfo={"name": "solidparts-test", "version": "1"})
     rpc("notifications/initialized")
     if reopen:
-        check_reopened(parts)
+        check_reopened(call, parts)
         return
 
     tools = {t["name"]: t["plugin"]["effect"] for t in rpc("tools/list")["tools"]
@@ -197,6 +260,7 @@ def exercise(server, model, reopen):
                 and len(call("call_command", id="component.list", params={"compact": True})["components"]) == 1
                 and not call("call_command", id="parameters.list", params={"filter": "user"})["parameters"],
                 "Failed insertion left a partial model")
+    check_drives(call, parts)
     check_copies(call, parts, reject)
     check_mechanism(call, parts, reject)
     call("call_command", id="file.save", params={"path": str(model)})

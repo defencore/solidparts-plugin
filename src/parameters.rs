@@ -274,6 +274,11 @@ mod host {
             change(id, &identity, &params["changes"])?;
         }
         let mut result = summary(id, &identity);
+        if let Some(joints) = identity.get("joints") {
+            result["joints"] = joints.clone();
+        } else if identity["editable"] == true && identity["assembly"] == true {
+            result["warning"] = json!("This component predates native joint bindings. Its placements are fixed. Reinsert with SolidParts 1.0.5 or later for automatic positioning.");
+        }
         result["parameters"] = json!(read(id, &identity)?);
         Ok(result)
     }

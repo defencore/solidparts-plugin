@@ -3,10 +3,10 @@
   "id": "solidparts",
   "name": "SolidParts",
   "kind": "plugin",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "licence": "SolidCraft-Personal-Use",
   "min_app_version": "0.63.0",
-  "summary": "Browse illustrated parts and mechanisms, insert parametric models and edit dimensions in SolidCraft or through MCP agents.",
+  "summary": "Browse illustrated parts and mechanisms, edit dimensions and drive native joints in SolidCraft or through MCP agents.",
   "description": "README.md",
   "category": "parts",
   "tags": [

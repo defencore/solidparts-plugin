@@ -4,6 +4,9 @@ use super::{damaged, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod joints;
+#[cfg(target_arch = "wasm32")]
+pub(super) use joints::describe as describe_joints;
 mod rules;
 mod structure;
 
@@ -177,14 +180,14 @@ pub(super) fn insert(doc: &mut Value, name: &str, params: &Value) -> Result<Valu
         &json!({"name": name, "grounded":false, "activate":true}),
     )?;
     let component = created["component"].as_u64().ok_or_else(damaged)?;
-    let components = structure::create(doc, component)?;
+    let tree = command("component.list", &json!({"compact":true,"bodies":true}))?;
     let prefix = free_prefix(
         component,
         &command(
             "parameters.complete",
             &json!({"prefix":format!("SP{component}_")}),
         )?,
-        &command("component.list", &json!({"compact":true,"bodies":true}))?,
+        &tree,
     )?;
     let mut names = Names::new();
     for p in doc["params"].as_array().ok_or_else(damaged)? {
@@ -200,6 +203,9 @@ pub(super) fn insert(doc: &mut Value, name: &str, params: &Value) -> Result<Valu
             command("parameters.add", &args)?;
         }
     }
+    let root = created["occurrence"].as_u64().ok_or_else(damaged)?;
+    let (components, occurrences) = structure::create(doc, component, root)?;
+    let joints = joints::apply(doc, &tree, &occurrences, &prefix, &names)?;
     let mut ids = Ids::new();
     let mut warnings = Vec::new();
     let features = doc["features"].as_array_mut().ok_or_else(damaged)?;
@@ -267,7 +273,7 @@ pub(super) fn insert(doc: &mut Value, name: &str, params: &Value) -> Result<Valu
     Ok(json!({
         "component": component, "occurrence": created["occurrence"], "name": created["name"],
         "created_bodies": bodies.values().collect::<Vec<_>>(), "warnings": warnings,
-        "parameters": names, "features": ids.values().collect::<Vec<_>>(),
+        "joints": joints, "parameters": names, "features": ids.values().collect::<Vec<_>>(),
     }))
 }
 

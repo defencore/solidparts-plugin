@@ -114,7 +114,7 @@ fn dialog(params: &Value) -> Result<Value> {
     } else if params["method"] == "snapshot" {
         fields["method"] = json!({"hint":"No editable dimensions."});
     } else if has_mode(&selected["assembly_modes"], mode) {
-        fields["method"] = json!({"hint":"Includes placements, without motion joints."});
+        fields["method"] = json!({"hint":"Includes placements and native joints."});
     }
     if params["details"] == true {
         let specs = selected["specs"].as_str().unwrap_or_default();
@@ -225,7 +225,11 @@ fn model(params: &Value, inspect: bool) -> Result<Value> {
         identity["source_url"] = selected["source_url"].clone();
         identity["specs"] = selected["specs"].clone();
         identity["fit"] = selected["fit"].clone();
-        identity["parameters"] = json!(parameters::describe(&parse(&raw)?, editable)?);
+        let doc = parse(&raw)?;
+        identity["parameters"] = json!(parameters::describe(&doc, editable)?);
+        if editable && identity["assembly"] == true {
+            identity["joints"] = editable::describe_joints(&doc);
+        }
         return Ok(identity);
     }
     let reply = if editable {
@@ -233,6 +237,9 @@ fn model(params: &Value, inspect: bool) -> Result<Value> {
         let fields = parameters::describe(&doc, true)?;
         let reply = editable::insert(&mut doc, &name, params)?;
         parameters::bind(&mut identity, &fields, &reply)?;
+        if identity["assembly"] == true {
+            identity["joints"] = reply["joints"].clone();
+        }
         reply
     } else {
         if params["require_editable"] == true || params.get("changes").is_some() {
@@ -254,7 +261,7 @@ fn model(params: &Value, inspect: bool) -> Result<Value> {
         "part": part, "size": size, "mode": mode,
         "source_url": selected["source_url"], "assembly": has_mode(&selected["assembly_modes"], mode),
         "component": reply["component"], "name": reply["name"], "occurrence": reply["occurrence"],
-        "editable": editable, "parameters": reply["parameters"], "features": reply["features"],
+        "joints": reply["joints"], "editable": editable, "parameters": reply["parameters"], "features": reply["features"],
         "bodies": reply["created_bodies"], "warnings": reply["warnings"]
     }))
 }

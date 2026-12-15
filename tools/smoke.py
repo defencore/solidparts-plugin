@@ -14,7 +14,8 @@ URL = "https://github.com/defencore/solidparts-plugin"
 COMMANDS = [
     "appearance.assign", "browser.visibility", "component.activate.parent", "component.create",
     "component.insert_design", "component.list", "component.metadata", "component.metadata.set", "config.configure", "config.rule",
-    "config.rules", "material.assign", "material.create", "material.list", "occurrence.copy",
+    "config.rules", "joint.create", "joint.gear", "joint.motion_link", "joint.rack_pinion",
+    "joint.screw", "material.assign", "material.create", "material.list", "occurrence.copy",
     "occurrence.move", "parameters.add", "parameters.change", "parameters.complete", "parameters.list", "timeline.add", "view.fit",
 ]
 MAC_CLI = "/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli"

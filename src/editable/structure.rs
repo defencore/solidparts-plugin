@@ -41,9 +41,16 @@ fn metadata(component: u64, source: &Value) -> Result<()> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn create(doc: &Value, root: u64) -> Result<Ids> {
+pub(super) fn create(doc: &Value, root: u64, root_occurrence: u64) -> Result<(Ids, Ids)> {
     use crate::command;
     let mut components = Ids::from([(0, root)]);
+    let mut occurrences = Ids::from([(0, root_occurrence)]);
+    let driven: std::collections::BTreeSet<_> = doc["assembly"]["joints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|j| j["b"]["occurrence"].as_u64())
+        .collect();
     metadata(root, doc)?;
     let mut pending: Vec<_> = doc["components"].as_array().into_iter().flatten().collect();
     let placements = doc["occurrences"].as_array().map_or(&[][..], Vec::as_slice);
@@ -84,6 +91,12 @@ pub(super) fn create(doc: &Value, root: u64) -> Result<Ids> {
                 )?;
                 copy["occurrence"].clone()
             };
+            let source = placement["id"].as_u64().ok_or_else(damaged)?;
+            occurrences.insert(source, occurrence.as_u64().ok_or_else(damaged)?);
+            // Joint offsets are absolute in the source frame, not an additional move.
+            if driven.contains(&source) {
+                continue;
+            }
             if let Some(to) = matrix(&placement["transform"])? {
                 command(
                     "occurrence.move",
@@ -93,7 +106,7 @@ pub(super) fn create(doc: &Value, root: u64) -> Result<Ids> {
             }
         }
     }
-    Ok(components)
+    Ok((components, occurrences))
 }
 
 #[cfg(test)]

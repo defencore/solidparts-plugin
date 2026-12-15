@@ -2,7 +2,7 @@
 
 Choose from **500 part families and 3,901 sizes** in [SolidParts](https://solidparts.io/). Insert a fastener, bearing or mechanism into SolidCraft, then adjust its dimensions in Parameters or ask an [MCP agent](#mcp-and-scripting) to do it. The bundled library works offline.
 
-[Install](#install) · [Insert and edit](#insert-and-edit-a-part) · [Connect an agent](#connect-an-agent) · [Catalog updates](#catalog-updates)
+[Install](#install) · [Insert and edit](#insert-and-edit-a-part) · [Connect an agent](#connect-an-agent) · [Drive a mechanism](#drive-a-mechanism) · [Catalog updates](#catalog-updates)
 
 ![SolidParts in SolidCraft with All parts selected, 500 families and illustrated categories](assets/solidparts-categories.png)
 
@@ -37,7 +37,9 @@ Open **Parameters** in SolidCraft to change a dimension. Each insertion has a se
 
 **Upgrading from 1.0.0** leaves existing objects unchanged. Reinsert a part with editable geometry to recover its parameters. Check placement and references before removing the old copy.
 
-The plugin imports the selected size, formulas, parameter favorites and supported configuration rules. When rules need a configuration table and none exists, SolidCraft creates an empty Default row. Each assembly keeps its component hierarchy and placements. To use the original size table, joints or motion studies, open the original `.sc` from [SolidParts](https://solidparts.io/). Check fit and placement again after changing assembly dimensions.
+The plugin imports the selected size, formulas, parameter favorites and supported configuration rules. When rules need a configuration table and none exists, SolidCraft creates an empty Default row. For the original size table or motion studies, open the original `.sc` from [SolidParts](https://solidparts.io/).
+
+**Mechanisms inserted with 1.0.5 or later** in Parametric mode keep their component hierarchy, native joints and motion links. Changing a gear ratio can now move the shafts as well as resize the gears. Assemblies inserted with earlier versions retain their original placements. To add the joints, reinsert the assembly and check its placement and references before removing the old copy.
 
 ## MCP and scripting
 
@@ -79,7 +81,7 @@ Here is the same workflow as MCP calls. Use each tool name with the JSON argumen
 | `solidparts.configure` | `{"component":1,"changes":{"Ratio":3.5,"FaceWidth":"8 mm"}}` | The rebuilt parameters include 24 sun teeth and 60 ring teeth. One Undo reverts both edits. |
 | `solidparts.instances` | `{}` | Rediscover components after saving and reopening, including their part IDs, original sizes and occurrence IDs. |
 
-The screenshot shows the result of the `solidparts.configure` call. SolidCraft lists the new inputs under **Key parameters** and the recalculated tooth counts under **Named**.
+The screenshot shows the result of the `solidparts.configure` call. SolidCraft lists the new inputs under **Key parameters** and the recalculated tooth counts under **Named**. All three planet centers move from 18 to 21 mm from the sun axis.
 
 ![SolidCraft Parameters after the MCP edit, with ratio 3.5, face width 8 mm, 24 sun teeth and 60 ring teeth](assets/solidparts-parameters.png)
 
@@ -96,6 +98,25 @@ For a single part, search for `ISO-4762 M6 × 20 mm` and use `matched_size` when
 }
 ```
 
+### Drive a mechanism
+
+> Insert a module 1.5 spur gear pair with a 20-tooth pinion and a 40-tooth wheel. Change the ratio to 1.5, rotate the input by 30° and check the output rotation.
+
+Inspect `joints` in `solidparts.describe` to find the movable joints before insertion. After insertion, `solidparts.insert`, `solidparts.parameters` and `solidparts.configure` include the corresponding joint IDs and SolidCraft names in `actual`. Use the returned **component ID** for dimension changes and the **joint ID** for motion. The IDs below are examples.
+
+| Tool | Arguments | Expected result |
+| --- | --- | --- |
+| `solidparts.insert` | `{"part":"spur-gear-pair","size":"m1-5-z20-z40","require_editable":true}` | Find the joint marked `control: "input"` and its linked follower. |
+| `solidparts.configure` | `{"component":1,"changes":{"Ratio":1.5}}` | The driven gear now has 30 teeth. The shafts move to 37.5 mm apart. |
+| `call_command` | `{"id":"joint.drive","params":{"joint":7,"value":30}}` | SolidCraft sets the input joint to 30°. |
+| `call_command` | `{"id":"joint.list","params":{}}` | Match the follower by ID. Its `values[0].value` is −20°. Check `errors` and `conflicts`. |
+
+In an existing design, call `joint.list` first and match both the saved ID and the `actual` name before driving a joint. An empty `joints` list means there are no movable joints to drive.
+
+- **`input`** — Use `joint.drive` with degrees for rotation or millimeters for sliding.
+- **`linked`** — Move the input and read the follower's resulting position.
+- **`parameter`** — Follow `expression` to an editable input and change it with `solidparts.configure`. Driving the joint directly would replace its formula.
+
 ### Editing rules for agents
 
 - **Use local names.** Send `Height` or `Ratio` from a row with `editable: true`. The `actual` field gives the corresponding SolidCraft name. A second insertion has independent names. Occurrences of the same component share its values.
@@ -110,7 +131,7 @@ If the client exposes only core tools, use `call_command` with `{"id":"plugin.to
 
 ### Permissions and previews
 
-The plugin uses native parameter, configuration, timeline, appearance and placement commands. SolidCraft groups the snapshot command `component.insert_design` under **File**. The plugin passes a document in memory, reads synced data only from the approved catalog folder, and keeps the active revision and menu changes in its own settings. No plugin command accesses the network. Geometry is created only on **Insert**.
+The plugin uses native parameter, configuration, timeline, appearance, placement and joint commands. SolidCraft groups the snapshot command `component.insert_design` under **File**. The plugin passes a document in memory, reads synced data only from the approved catalog folder, and keeps the active revision and menu changes in its own settings. No plugin command accesses the network. Geometry is created only on **Insert**.
 
 ## Catalog updates
 
@@ -144,13 +165,13 @@ source .venv/bin/activate
 python3 -m pip install Pillow zstandard
 rustup target add wasm32-unknown-unknown
 python3 -m unittest discover -s tools -p 'test_*.py'
-python3 tools/build.py --version 1.0.4
+python3 tools/build.py --version 1.0.5
 cargo test --locked -p solidparts
 python3 tools/mcp_smoke.py
 python3 tools/sync_smoke.py
 ```
 
-The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test enumerates the catalog and checks independent copies, gear rules, failed edits, undo and reopening in a second headless session. The sync test runs the released zip application against two local catalog revisions and verifies recovery from a failed update. The Rust tests read the generated catalog, so run them after building.
+The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test enumerates the catalog and checks independent copies, gear spacing and rotation, pulley placement, failed edits, undo and reopening in a second headless session. The sync test runs the released zip application against two local catalog revisions and verifies recovery from a failed update. The Rust tests read the generated catalog, so run them after building.
 
 For local development alongside [the catalog repository](https://github.com/defencore/solidparts), use its already built site or reuse the previous download.
 
