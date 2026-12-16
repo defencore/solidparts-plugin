@@ -1,5 +1,5 @@
 {
   "entry": "pick",
-  "params": {"category": "sealing", "part": "ball-bearing"},
+  "params": {"category": "fastening", "part": "ball-bearing"},
   "expect": {"error": "invalid_input"}
 }

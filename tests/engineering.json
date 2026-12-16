@@ -1,0 +1,5 @@
+{
+  "entry": "engineering",
+  "params": {"part": "rack-grip", "limit": 1},
+  "expect": {"reply": {"result": {"part": "rack-grip", "next_offset": 1}}}
+}

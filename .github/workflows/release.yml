@@ -75,8 +75,19 @@ jobs:
           repository: defencore/solidparts
           ref: ${{ steps.site.outputs.ref }}
           path: site-source
-          sparse-checkout: catalog
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /catalog/
+            /tools/cad/variant_sources.py
           persist-credentials: false
+      - name: Restore native sizes from the catalog templates
+        if: steps.plan.outputs.version
+        run: |
+          # Older deployments contain complete .sc files. Only execute the reviewed helper.
+          if [[ -n "$(find site-source/catalog -name variants.links -print -quit)" ]]; then
+            echo "c3f98b458fbd684913db4b707c0cde45fb00b392b8b4b92ab088a574eb684daf  site-source/tools/cad/variant_sources.py" | sha256sum -c -
+            python3 -I -B site-source/tools/cad/variant_sources.py --restore site-source/catalog
+          fi
       - name: Validate the published catalog against the deployed models
         if: steps.plan.outputs.version
         run: python3 tools/catalog.py --source-catalog site-source/catalog

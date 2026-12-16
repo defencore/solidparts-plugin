@@ -1,0 +1,5 @@
+{
+  "entry": "match",
+  "params": {"part": "ball-bearing", "filters": {"Bore": "8 mm", "Outside diameter": {"min": 22, "max": 22, "unit": "mm"}, "Width": "7 mm"}},
+  "expect": {"reply": {"result": {"total": 1}}}
+}

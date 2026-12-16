@@ -1,10 +1,10 @@
 # SolidParts for SolidCraft
 
-Choose from **500 part families and 3,901 sizes** in [SolidParts](https://solidparts.io/). Insert a fastener, bearing or mechanism into SolidCraft, then adjust its dimensions in Parameters or ask an [MCP agent](#mcp-and-scripting) to do it. The bundled library works offline.
+Choose from **1,064 part families and 4,467 sizes** in [SolidParts](https://solidparts.io/). Insert a fastener, bearing or mechanism into SolidCraft, then adjust its dimensions in Parameters or ask an [MCP agent](#mcp-and-scripting) to do it. The bundled library works offline.
 
-[Install](#install) · [Insert and edit](#insert-and-edit-a-part) · [Connect an agent](#connect-an-agent) · [Drive a mechanism](#drive-a-mechanism) · [Catalog updates](#catalog-updates)
+[Install](#install) · [Insert and edit](#insert-and-edit-a-part) · [Connect an agent](#connect-an-agent) · [Select by dimensions](#select-by-dimensions) · [Drive a mechanism](#drive-a-mechanism) · [Catalog updates](#catalog-updates)
 
-![SolidParts in SolidCraft with All parts selected, 500 families and illustrated categories](assets/solidparts-categories.png)
+![SolidParts in SolidCraft with All parts selected, 1,064 families and illustrated categories](assets/solidparts-categories.png)
 
 The SolidParts plugin and its bundled catalog are for personal use under `SolidCraft-Personal-Use`.
 
@@ -29,7 +29,7 @@ If your edition does not offer URL installation, download **solidparts.zip** fro
 5. For placement away from the active component's origin, enable **Set placement**. Enter offsets and an optional rotation about X, Y or Z. Turn off **Fit view** to keep the camera.
 6. Choose **Insert**. One Undo removes the entire insertion.
 
-![Browse part thumbnails in the SolidParts picker alongside a planetary gear set](assets/solidparts-catalog.png)
+![Insert an M6 × 20 mm socket head cap screw with parametric geometry alongside a planetary gear set](assets/solidparts-catalog.png)
 
 Open **Parameters** in SolidCraft to change a dimension. Each insertion has a separate prefix. For example, insert two M3 × 6 mm socket head cap screws. Filter by `Length` and change only the second screw to `30 mm`. Here the two inputs are `SP1_Length` and `SP12_Length`. The numbers depend on the IDs in your design. You can also edit sketches and features in the timeline. Saving and reopening works without SolidParts.
 
@@ -62,7 +62,52 @@ For a separate headless design, a client that supports stdio MCP can use this co
 }
 ```
 
+For a synced catalog in headless mode, add `--allow-path` followed by the absolute path of the approved SolidParts folder to the server arguments. The bundled catalog needs no additional path.
+
 Restart the connection after installing or updating SolidParts. Check `tools/list` for `solidparts.describe` and `solidparts.configure`. In a multi-document session, confirm the target design before making changes. The headless example works in a separate document.
+
+### Select by dimensions
+
+> Find an editable bearing for an 8 mm shaft. The housing allows at most 22 mm outside diameter and the bearing must be 7 mm wide. Show the matching sizes before inserting anything.
+
+Call `solidparts.match` with all three constraints in one request.
+
+```json
+{
+  "category": "motion/bearings",
+  "editable": true,
+  "filters": {
+    "Bore": "8 mm",
+    "Outside diameter": {"unit": "mm", "max": 22},
+    "Width": "7 mm"
+  }
+}
+```
+
+The candidates include `ball-bearing`, size `608`. Its `matched` fields give 8 × 22 × 7 mm. Use `solidparts.sizes` to compare closures, material and seat dimensions. Pass the chosen `part` and `size` to `solidparts.describe` or `solidparts.insert`. Set `require_editable` to `true` to prevent a fixed insertion.
+
+- **Match one size.** All 1–12 filters must match the same variant. Limit the search to a `part` or `category`, or omit both to search the entire library.
+- **Use catalog labels.** Take names from `options`, `specs` and `seat` in `solidparts.sizes`. Label case is ignored. Exact values preserve case and units, as in `"Thread":"M6"`.
+- **Specify units for ranges.** Use inclusive `min`, `max` or both with `unit` set to `mm`, `deg`, `count` for plain numbers or `ratio` for values like `2:1`. Ranges skip compound dimensions and descriptive text.
+- **Check the interface.** For a gear pair try `{"part":"spur-gear-pair","filters":{"Input bore":"8 mm","Ratio":"2:1","Center distance":{"unit":"mm","max":45}}}`. Where available, `shafts` in `sizes` maps each port to its bore parameter and lists the catalog shaft diameters.
+
+These are nominal dimensions. Check tolerances, load ratings, running clearance and supplier drawings before choosing hardware.
+
+### Inspect a mechanism before insertion
+
+`solidparts.engineering` reads the catalog without changing the design. Look for `bom_lines` and `axis_count` in search results.
+
+| Goal | Arguments for `solidparts.engineering` | Result |
+| --- | --- | --- |
+| See how a gripper works | `{"part":"rack-grip"}` | Operating principle, cycle phases, axis positions and three lines in the bill of materials |
+| Preview a quarter cycle | `{"part":"rack-grip","cycle":25}` | `nominal_pose.axes` gives 12.566 mm of rack travel and hinge angles of −90° and +90° |
+| List purchased components | `{"part":"cnc-mill-3","supply":"buy","limit":10}` | Direct purchase lines with quantities, size IDs and available order references |
+
+The bill of materials is in `items`. Filter by `buy`, `make`, `quote` or `build`. Follow `next_offset` for more rows and query each `build` family separately for nested parts. Multiply nested quantities by the parent quantity. Verify any missing size before ordering. The list describes the stock assembly and does not track edits in your project.
+
+To check the gripper in the design, insert `rack-grip` with `require_editable: true`. Call `solidparts.configure` with its component ID and `"changes":{"Cycle":25}`. Match the joint IDs and names in `joint.list` to compare actual values with the preview. The preview interpolates between catalog positions from 0 to 100% of the cycle. It cannot detect collisions or predict loads.
+
+**Large assemblies.** SolidCraft limits how many commands a plugin can run per insertion. In 1.0.6, 20 large configurations insert as fixed geometry. Check `editable_modes` in `sizes` or `editable` in `describe` first. To access their full feature history, follow `source_url` and open the native model from SolidParts.
 
 ### Try a mechanism
 
@@ -122,7 +167,7 @@ In an existing design, call `joint.list` first and match both the saved ID and t
 - **Use local names.** Send `Height` or `Ratio` from a row with `editable: true`. The `actual` field gives the corresponding SolidCraft name. A second insertion has independent names. Occurrences of the same component share its values.
 - **Preserve formulas.** Supply a number in the listed unit or a numeric string such as `"8 mm"`. Respect `allowed` when present. Calculated rows show an expression in `describe` and a live value in `parameters`. Unsupported inputs or a failed rebuild cancel the entire edit. Read the result before continuing.
 - **Choose geometry explicitly.** Modes are `model`, `kit` and `tool`. Pass the same mode and size to `describe` and `insert`. Use `require_editable: true` to prevent a fixed fallback. A fixed `method: "snapshot"` has no adjustable inputs. Set `position: true` to use X/Y/Z offsets in mm, an `axis` and an `angle` in degrees.
-- **Page through results.** For categories, search and sizes, pass `limit` (1–256, default 20) and follow `next_offset` as `offset` until absent. For instances the page scans up to 100 design components, so even an empty page can have a next offset. Use `{"category":"mechanisms","query":"Geneva drive"}` to search a particular branch.
+- **Page through results.** For categories, search, match, engineering and sizes, pass `limit` (1–256, default 20) and follow `next_offset` as `offset` until absent. For instances the page scans up to 100 design components, so even an empty page can have a next offset. Use `{"category":"mechanisms","query":"Geneva drive"}` to search a particular branch.
 - **Handle earlier designs.** Component bindings are saved by SolidParts 1.0.4 and later. Older insertions remain accessible through SolidCraft's Parameters panel or `parameters.list`. Check their existing names before using the host's `parameters.change` command. Avoid guessing a prefix.
 
 With `--structured`, a successful plugin call returns its data in `structuredContent.result.result`. Check `isError` first. A complete stdio example with geometry checks is in [tools/mcp_smoke.py](tools/mcp_smoke.py).
@@ -135,7 +180,9 @@ The plugin uses native parameter, configuration, timeline, appearance, placement
 
 ## Catalog updates
 
-**SolidParts Sync** checks [solidparts.io](https://solidparts.io/data/catalog.json) for data changes independently of the installed plugin. SolidCraft 0.63 blocks network access from plugins, so the optional Python client runs outside SolidCraft. It needs Python 3.10 or later, the SolidCraft CLI and the approved plugin in the same user profile. It uses the Python standard library.
+**Upgrading from 1.0.5 or earlier?** Update the plugin once to get the full library, including robotics and CNC. If you use Sync, replace the old client with the new release and restart your watcher. On macOS, rerun `--enable` if you use the login job. Earlier clients read a smaller compatibility index and cannot activate it in this version.
+
+**SolidParts Sync** checks [solidparts.io](https://solidparts.io/data/library.json) for data changes independently of the installed plugin. SolidCraft 0.63 blocks network access from plugins, so the optional Python client runs outside SolidCraft. It needs Python 3.10 or later, the SolidCraft CLI and the approved plugin in the same user profile. It uses the Python standard library.
 
 1. Install the current plugin once and grant read access to `~/SolidParts` as described above.
 2. Download [solidparts-sync.pyz](https://github.com/defencore/solidparts-plugin/releases/latest/download/solidparts-sync.pyz) from the same release. Open a terminal in the folder where you saved it.
@@ -147,9 +194,9 @@ python3 solidparts-sync.pyz --enable
 
 For a single check on any platform, run `python3 solidparts-sync.pyz`. Use `python3 solidparts-sync.pyz --watch` to check now and then hourly while the client is running. On Windows, use `py -3` in place of `python3`. For a different approved folder, append `--folder "/path/to/SolidParts"`.
 
-**After a sync**, reopen the insert form. New sizes appear under their existing parts. New families appear under **Part → New arrivals** in matching categories and **All parts**. The host allows photos only on choices declared in the plugin package. New arrivals have a text selector until the next illustrated package. Category counts cover the packaged pictures. MCP categories, search, sizes, description and insertion use the synced catalog. Existing components keep their saved parameter bindings across revisions.
+**After a sync**, reopen the insert form. New sizes appear under their existing parts. New families appear under **Part → New arrivals** in matching categories and **All parts**. The host allows photos only on choices declared in the plugin package. New arrivals have a text selector until the next illustrated package. Category counts cover the packaged pictures. MCP search, dimensional matches, engineering data and insertion use the synced catalog. Existing components keep their saved parameter bindings across revisions.
 
-Unchanged catalogs need only an index check. When the index changes, Sync validates the model archives, stages a complete revision and asks the installed plugin to switch only after validation. Old revisions remain in the catalog folder. If a download fails, the previous catalog stays active. Sync never installs a plugin or grants permissions. The host allows up to 64 KiB of menu changes in user settings. If this fills up, update the illustrated plugin and run Sync again.
+Unchanged catalogs need only an index check. When the index changes, Sync reuses cached primary archives whose fingerprints still match the new index. It validates the model archives, stages a complete revision and asks the installed plugin to switch only after validation. Old revisions remain in the catalog folder. If a download fails, the previous catalog stays active. Sync never installs a plugin or grants permissions. The host allows up to 64 KiB of menu changes in user settings. If this fills up, update the illustrated plugin and run Sync again.
 
 To return to the bundled catalog, stop any running `--watch` process and run `python3 solidparts-sync.pyz --disable`. This also removes the optional macOS login job. Existing designs and downloaded models remain intact.
 
@@ -165,13 +212,13 @@ source .venv/bin/activate
 python3 -m pip install Pillow zstandard
 rustup target add wasm32-unknown-unknown
 python3 -m unittest discover -s tools -p 'test_*.py'
-python3 tools/build.py --version 1.0.5
+python3 tools/build.py --version 1.0.6
 cargo test --locked -p solidparts
 python3 tools/mcp_smoke.py
 python3 tools/sync_smoke.py
 ```
 
-The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test enumerates the catalog and checks independent copies, gear spacing and rotation, pulley placement, failed edits, undo and reopening in a second headless session. The sync test runs the released zip application against two local catalog revisions and verifies recovery from a failed update. The Rust tests read the generated catalog, so run them after building.
+The build downloads the catalog, checks its model archives, generates the dialog and size index, compiles the Wasm component and runs SolidCraft's checker and host tests. It verifies the final **dist/solidparts.zip** in a temporary plugins folder, including placement, undo, redo, independent washer dimensions and gear profile changes after reopening without the plugin. The MCP test enumerates the catalog and checks dimensional filters, bills of materials, predicted and measured robot motion, independent copies, gear spacing and rotation, pulley placement, failed edits, undo and reopening in a second headless session. The sync test runs the released zip application against two local catalog revisions and verifies recovery from a failed update. The Rust tests read the generated catalog, so run them after building.
 
 For local development alongside [the catalog repository](https://github.com/defencore/solidparts), use its already built site or reuse the previous download.
 
@@ -189,6 +236,8 @@ The [workflow](.github/workflows/release.yml) runs tests on pull requests. On ma
 The build validates the host's archive, image, component and dialog limits. A failed build leaves the previous release available. Models are grouped in independently compressed Zstandard frames so the plugin decodes only the selected block. The source repository contains the builder and plugin code. The generated catalog and models are distributed in release packages.
 
 The workflow reads the index from solidparts.io and fetches catalog files from the site's last successful deployment commit. If GitHub cannot report the deployment, it checks the catalog on `main`. In either case every part model must match its fingerprint in the public index before packaging. Local builds and Sync still download directly from the site.
+
+For a site checkout containing `variants.links`, the workflow restores the native `.sc` sizes before validating the published preview fingerprints. It uses only Python's standard library. The workflow pins the SHA-256 of the site's `tools/cad/variant_sources.py`. Review changes to that file and update the pin together with the site. The builder fetches missing CNC and robotics designs generated at deployment directly from the site and verifies them against the same public fingerprints. Older checkouts containing all sizes work without the helper. To reproduce the preparation locally from reviewed sources, run `python3 -I -B site-source/tools/cad/variant_sources.py --restore site-source/catalog` before using `tools/catalog.py --source-catalog site-source/catalog`.
 
 ### SolidCraft Workshop
 

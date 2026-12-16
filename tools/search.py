@@ -32,6 +32,25 @@ def entries():
             "category": category,
             "assembly": {"type": "boolean", "description": "True for families classified as Assembly in the catalog, false to exclude them. For native assembly support check sizes.assembly_modes."},
         }, []),
+        entry("match", "Find nominal sizes across families using ALL filters on the same size. Check tolerances separately. Returns part and size IDs for describe or insert.", {
+            "category": category,
+            "part": {"type": "string", "description": "Optional family ID."},
+            "editable": {"type": "boolean", "description": "Filter by editable model geometry."},
+            "filters": {"type": "object", "minProperties": 1, "maxProperties": 12,
+                        "description": 'Labels from sizes.options, specs or seat. Exact catalog text or inclusive range with unit. Example {"Bore":"8 mm","Outside diameter":{"max":22,"unit":"mm"},"Width":"7 mm"}.',
+                        "additionalProperties": {"oneOf": [
+                            {"type": "string"}, {"type": "object", "properties": {
+                                "min": {"type": "number"}, "max": {"type": "number"},
+                                "unit": {"type": "string", "enum": ["mm", "deg", "count", "ratio"]}},
+                                "required": ["unit"], "additionalProperties": False}]}},
+        }, ["filters"]),
+        entry("engineering", "Read family application, operating phases and axis positions plus paged direct bill of materials in items. Follow build rows with another engineering call. Catalog data only, not live dimensions.", {
+            "part": {"type": "string", "description": "Family ID from search."},
+            "cycle": {"type": "number", "minimum": 0, "maximum": 100,
+                      "description": "For families with axis_count, return nominal_pose at this cycle percent instead of all keyframes. Compare with joint.list after configure."},
+            "supply": {"type": "string", "enum": ["buy", "make", "quote", "build"],
+                       "description": "Optional BOM line filter."},
+        }, ["part"]),
         entry("sizes", "List size ids, dimensions and insertion modes for solidparts.insert.", {
             "part": {"type": "string", "description": "Family id from solidparts.search."},
             "query": {"type": "string", "description": "Size or designation, e.g. M6x20 or 608."},
@@ -56,5 +75,21 @@ def build_index(catalog, build):
             output.write(compressor.compress(raw))
             offsets[item["id"]] = [start, output.tell(), len(raw)]
     (build / "categories.json").write_bytes(encode({g["id"]: g["name"] for g in catalog["groups"]}))
-    (build / "search.json").write_bytes(encode(families))
-    (build / "sizes.json").write_bytes(encode(offsets))
+    (build / "search.zst").write_bytes(compressor.compress(encode(families)))
+    (build / "selection.zst").write_bytes(compressor.compress(encode(feed.selection(catalog["items"]))))
+
+    # Read the size frame or a small group of engineering notes directly by
+    # family ID. No CAD documents or full-catalog JSON on either path.
+    items = sorted(catalog["items"], key=lambda i: i["id"])
+    rows = []
+    with (build / "engineering.bin").open("wb") as output:
+        for pos in range(0, len(items), 24):
+            group = items[pos:pos + 24]
+            raw = encode({i["id"]: i.get("engineering", {}) for i in group})
+            start = output.tell()
+            output.write(compressor.compress(raw))
+            frame = [start, output.tell(), len(raw)]
+            for i in group:
+                key = i["id"]
+                rows.append(f"({json.dumps(key)}, {offsets[key]}, {frame})")
+    (build / "frames.rs").write_text("&[\n" + ",\n".join(rows) + "\n]\n")

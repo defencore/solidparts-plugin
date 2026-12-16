@@ -2,7 +2,7 @@
 
 from itertools import count
 import json
-from math import atan2, degrees, hypot, isclose
+from math import atan2, degrees, hypot, isclose, pi
 import os
 from pathlib import Path
 import subprocess
@@ -13,22 +13,35 @@ from unittest.mock import patch
 import smoke
 
 
+def all_pages(parts, entry, limit, **filters):
+    rows = {}
+    total = None
+    while True:
+        offset = len(rows)
+        page = parts(entry, offset=offset, limit=limit, **filters)
+        if total is None:
+            total = page["total"]
+        rows.update((item["id"], item) for item in page["items"])
+        end = offset + len(page["items"])
+        smoke.check(page["total"] == total and len(rows) == end and end <= offset + limit,
+                    f"Inconsistent {entry} pagination at {offset}")
+        if "next_offset" not in page:
+            smoke.check(end == total, f"Incomplete {entry} results")
+            return rows
+        smoke.check(offset < page["next_offset"] == end < total, f"Invalid next {entry} offset")
+
+
 def check_catalog(parts):
     root = parts("categories")
-    total = root["family_count"]
-    smoke.check(total >= 500, f"Only {total} families in the packaged catalog")
-    ids = set()
-    offset = 0
-    while True:
-        page = parts("search", offset=offset, limit=50)
-        ids.update(item["id"] for item in page["items"])
-        end = offset + len(page["items"])
-        smoke.check(page["total"] == total and len(ids) == end, "Inconsistent search pagination")
-        if "next_offset" not in page:
-            break
-        smoke.check(offset < page["next_offset"] == end < total, "Invalid next search offset")
-        offset = end
-    smoke.check(len(ids) == total, "Not all families are accessible through MCP")
+    families = all_pages(parts, "search", limit=64)
+    sizes = sum(row["size_count"] for row in families.values())
+    smoke.check(root["family_count"] == len(families) >= 1064 and root["size_count"] == sizes >= 4467,
+                f"Incomplete catalog: {len(families)} families and {sizes} sizes")
+    bearings = all_pages(parts, "sizes", limit=16, part="ball-bearing")
+    smoke.check(len(bearings) == families["ball-bearing"]["size_count"] > 16, "Missing bearing sizes")
+    robotics = all_pages(parts, "categories", limit=3, category="robotics")
+    smoke.check(robotics["robotics/robots"]["assembly_count"] and "robotics/grippers" in robotics,
+                "Missing robot or gripper categories")
 
     branch = parts("categories", category="mechanisms")
     smoke.check(any(row["id"] == "mechanisms/kinematic" and row["assembly_count"]
@@ -42,6 +55,32 @@ def check_catalog(parts):
     matched = parts("search", query="ISO-4762 M6 × 30 mm", category="fastening/screws")["items"]
     smoke.check(any(row["id"] == "socket-head-cap" and row.get("matched_size") == "m6-30"
                     for row in matched), "Screw size not preselected")
+
+
+def check_selection(parts, reject):
+    filters = {"Bore": "8 mm", "Outside diameter": {"unit": "mm", "max": 22}, "Width": "7 mm"}
+    bearings = parts("match", category="motion/bearings", filters=filters, editable=True)
+    bearing = next(r for r in bearings["items"] if r["part"] == "ball-bearing" and r["size"] == "608")
+    smoke.check(bearing["matched"]["Outside diameter"] == "22 mm", "Missing 608 dimensional match")
+    smoke.check(not parts("match", part="ball-bearing", filters={**filters, "Width": "300 mm"})["total"],
+                "Different sizes must never satisfy a constraint together")
+    reject("match", filters={"Width": {"min": 2, "max": 1, "unit": "mm"}})
+    reject("match", filters={"Unknown dimension": "2 mm"})
+    gears = parts("match", part="spur-gear-pair", filters={"Input bore": "8 mm", "Ratio": "2:1",
+                  "Center distance": {"max": 45, "unit": "mm"}})
+    smoke.check(any(r["size"] == "m1-5-z20-z40" for r in gears["items"]), "Missed gear seat or ratio")
+    size = parts("sizes", part="spur-gear-pair", query="m1-5-z20-z40")["items"][0]
+    smoke.check(size["shafts"][0]["bore"] == "InputBore" and 8 in size["shafts"][0]["diameters"],
+                "Missing shaft parameter or diameter choices")
+    purchase = parts("engineering", part="rack-grip", supply="buy", limit=1)
+    smoke.check(purchase["bom_lines"] == 3 and purchase["items"][0]["order"] == "SMC MHW2-20D1"
+                and purchase["operation"]["phases"][0] == "Open", "Missing gripper motion or purchase data")
+    first = parts("engineering", part="cnc-mill-3", limit=1)
+    second = parts("engineering", part="cnc-mill-3", limit=1, offset=first["next_offset"])
+    smoke.check(first["items"][0]["code"] != second["items"][0]["code"], "BOM pagination repeated a line")
+    reject("engineering", part="unknown-component")
+    reject("engineering", part="flat-washer", cycle=10)
+    reject("engineering", part="rack-grip", cycle=101)
 
 
 def parameters(result):
@@ -129,6 +168,50 @@ def check_drives(call, parts):
     smoke.check(len(belt) == 3 and isclose(max(center(b, 0) for b in belt), 144, abs_tol=1e-5),
                 "Driven pulley did not follow the insertion override")
     call("call_command", id="edit.undo", params={})
+
+
+def check_robotics(call, parts, reject):
+    # At a quarter cycle check the solver's actual positions, not just the
+    # input parameter. Mixed links use radians in .sc and degrees in commands.
+    cases = {
+        "machine-tending-arm": {"Shoulder": 3, "Elbow": -3.5, "Wrist pitch": 0.5},
+        "rack-grip": {"Double acting rack": 4 * pi, "Left hinge": -90, "Right hinge": 90},
+        "belt-xy-router": {"Near pulley rotation": 640, "Infeed traverse": 160, "Bin selection": -90},
+        "amr-inventory-mast": {"Elevation screw": -360, "Camera elevation": 20},
+    }
+    for part, expected in cases.items():
+        nominal = parts("engineering", part=part, cycle=25, limit=1)["nominal_pose"]
+        predicted = {axis["name"]: axis["value"] for axis in nominal["axes"]}
+        smoke.check(all(isclose(predicted[name], value, abs_tol=1e-5) for name, value in expected.items()),
+                    f"{part} incorrect catalog trajectory")
+        design = parts("describe", part=part, size="default")
+        cycle = parameters(design)["Cycle"]
+        smoke.check(design["assembly"] and cycle["editable"] and cycle["value"] == -1,
+                    f"Missing manual mode on {part}")
+        inserted = parts("insert", part=part, size="default", require_editable=True, fit=False)
+        changed = parts("configure", component=inserted["component"], changes={"Cycle": 25})
+        joints = call("call_command", id="joint.list", params={})
+        smoke.check(not joints["errors"] and not joints["conflicts"], f"Unsolved motion on {part}")
+        by_id = {j["id"]: j["values"][0]["value"] for j in joints["joints"]}
+        values = {j["name"]: by_id[j["id"]] for j in changed["joints"]}
+        for name, target in expected.items():
+            smoke.check(name in values and isclose(values[name], target, abs_tol=1e-5),
+                        f"{part} {name} at Cycle 25: expected {target}, got {values.get(name)}")
+        call("call_command", id="edit.undo", params={})
+        call("call_command", id="edit.undo", params={})
+
+    # This assembly's 214 features fit on their own, but replaying its
+    # parameters, placements, joints and finishes exceeds 256 host calls.
+    bridge = {"part": "quad-tool-bridge", "size": "default"}
+    design = parts("describe", **bridge)
+    smoke.check(design["assembly"] and not design["editable"], "Oversized bridge advertised as editable")
+    reject("insert", **bridge, require_editable=True)
+    reject("insert", **bridge, changes={"Cycle": 25})
+    snapshot = parts("insert", **bridge, fit=False)
+    smoke.check(snapshot["bodies"] and not snapshot["editable"], "Expected a fixed bridge assembly")
+    call("call_command", id="edit.undo", params={})
+    smoke.check(not parts("instances")["instances"] and not call("measure")["body_count"],
+                "Robot tests left a partial insertion")
 
 
 def check_planets(call, radius, width):
@@ -232,13 +315,14 @@ def exercise(server, model, reopen):
 
     tools = {t["name"]: t["plugin"]["effect"] for t in rpc("tools/list")["tools"]
              if t.get("plugin", {}).get("id") == "solidparts"}
-    for name in ("status", "categories", "search", "sizes", "describe", "instances", "parameters",
+    for name in ("status", "categories", "search", "sizes", "match", "engineering", "describe", "instances", "parameters",
                  "insert", "configure"):
         effect = "edit" if name in ("insert", "configure") else "read"
         smoke.check(tools.get(f"solidparts.{name}") == effect, f"Expected {effect} tool {name}")
 
     smoke.check(not parts("status")["revision"], "Expected embedded catalog")
     check_catalog(parts)
+    check_selection(parts, reject)
 
     # Clients that only expose core tools can still discover and run the command.
     name = "solidparts.search"
@@ -261,6 +345,7 @@ def exercise(server, model, reopen):
                 and not call("call_command", id="parameters.list", params={"filter": "user"})["parameters"],
                 "Failed insertion left a partial model")
     check_drives(call, parts)
+    check_robotics(call, parts, reject)
     check_copies(call, parts, reject)
     check_mechanism(call, parts, reject)
     call("call_command", id="file.save", params={"path": str(model)})
@@ -278,14 +363,14 @@ def verify():
             args = ["--in", str(model)] if reopen else ["--allow-path", str(model.parent)]
             with subprocess.Popen([*host, "mcp", "--headless", "--structured", *args],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as server:
-                timeout = Timer(180, server.kill)
+                timeout = Timer(480, server.kill)
                 timeout.start()
                 try:
                     exercise(server, model, reopen)
                 finally:
                     timeout.cancel()
             smoke.check(server.returncode == 0, "MCP server did not shut down cleanly")
-        print("Verified MCP catalog, independent instances, mechanism edits, rollback, undo and reopen.")
+        print("Verified MCP pagination, robot motion, fixed fallback, independent edits, undo and reopen.")
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ class SyncTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.site, self.folder, self.plugins = root / "site", root / "catalog", root / "plugins"
-        self.store = self.folder / "v1"
+        self.store = self.folder / "v2"
         self.index = self.site / catalog.INDEX
         models = self.site / "data/pin"
         models.mkdir(parents=True)
@@ -104,6 +104,63 @@ class SyncTests(unittest.TestCase):
                 patch.object(sync, "download_models", side_effect=AssertionError("Already bundled")):
             self.assertEqual(sync.sync(self.folder, **self.options), digest)
         self.assertFalse(self.store.exists())
+
+    def publish_fingerprints(self):
+        index = json.loads(self.index.read_bytes())
+        for variant in index["items"][0]["variants"]:
+            archive = (self.site / variant["model"]).read_bytes()
+            digest = hashlib.sha256(b"obj-v5" + archive).hexdigest()[:20]
+            variant["preview"] = f"data/pin/{digest}.bin"
+        self.index.write_text(json.dumps(index))
+        return index
+
+    def test_incremental_downloads_verify_cache_and_refetch_unfingerprinted_files(self):
+        self.assertEqual(catalog.INDEX, "data/library.json")
+        (self.site / "data/catalog.json").write_text('{"items":[]}')
+        self.publish_fingerprints()
+        sync.sync(self.folder, **self.options)
+
+        def downloads():
+            self.index.write_bytes(self.index.read_bytes() + b" ")
+            with patch.object(catalog, "read", wraps=catalog.read) as read:
+                sync.sync(self.folder, **self.options)
+                return [c.args[1] for c in read.call_args_list if c.args[0] == self.site
+                        and c.args[1] != catalog.INDEX]
+
+        other = ["data/pin/kit.sc", "data/pin/tool.sc"]
+        self.assertCountEqual(downloads(), other)
+        # Damage one cache file. A valid ZIP with the wrong design must also be rejected.
+        short = (self.site / "data/pin/short.sc").read_bytes()
+        cached = self.folder / "solidparts-cache-v1" / (catalog.fingerprint(short) + ".sc")
+        cached.write_bytes((self.site / "data/pin/long.sc").read_bytes())
+        self.assertCountEqual(downloads(), [*other, "data/pin/short.sc"])
+        self.assertEqual(cached.read_bytes(), short)
+        # A changed primary at the same URL must not be satisfied by old bytes.
+        with zipfile.ZipFile(self.site / "data/pin/long.sc", "a") as archive:
+            archive.comment = b"new revision"
+        self.publish_fingerprints()
+        self.assertCountEqual(downloads(), [*other, "data/pin/long.sc"])
+
+    def test_wrong_deployment_preserves_active_snapshot(self):
+        previous = sync.sync(self.folder, **self.options)
+        self.publish_fingerprints()
+        (self.site / "data/pin/short.sc").write_bytes((self.site / "data/pin/long.sc").read_bytes())
+        with self.assertRaisesRegex(ValueError, "short.sc does not match"):
+            sync.sync(self.folder, **self.options)
+        self.assertEqual(list(self.store.iterdir()), [self.store / previous])
+        self.assertEqual(self.refreshes, [previous])
+
+    def test_cache_cannot_escape_approved_folder(self):
+        self.publish_fingerprints()
+        self.folder.mkdir()
+        try:
+            (self.folder / "solidparts-cache-v1").symlink_to(self.site, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Cannot create a directory symlink: {exc}")
+        with self.assertRaisesRegex(ValueError, "approved folder"):
+            sync.sync(self.folder, **self.options)
+        self.assertEqual(list(self.site.iterdir()), [self.site / "data"])
+        self.assertFalse(self.refreshes)
 
     def test_reject_changed_site_while_staging(self):
         write = sync.feed.write_snapshot

@@ -76,3 +76,19 @@ class CoverTests(unittest.TestCase):
         with patch.object(covers, "PICTURE_LIMIT", 2):
             with self.assertRaisesRegex(ValueError, "ZIP limit"):
                 list(covers.picture_groups(self.catalog))
+
+    def test_large_montage_keeps_every_product_visible(self):
+        items = [{"id": str(n), "group": "cnc/machines"} for n in range(7)]
+        with patch.object(covers, "PICTURE_LIMIT", 1):
+            groups = list(covers.picture_groups({"items": items, "groups": []}))
+        self.assertEqual(groups, [items])
+        images = []
+        for i in range(len(items)):
+            path = self.package / f"machine-{i}.png"
+            Image.new("RGBA", (10, 10), (i, 30, 90, 255)).save(path)
+            images.append(path)
+        name = covers.montage(self.package, "machines", images)
+        with Image.open(self.package / name) as image:
+            colors = {color for count, color in image.getcolors() if count == 100}
+            self.assertEqual(colors, {(i, 30, 90, 255) for i in range(len(items))})
+            self.assertEqual(image.getpixel((160, 266)), (6, 30, 90, 255))

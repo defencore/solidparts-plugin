@@ -67,14 +67,33 @@ def approved_plugin(folder, plugins_dir, cli):
     return run
 
 
-def download_models(site, data):
+def download_models(site, data, fingerprints, cache):
     paths = list(dict.fromkeys(v[key] for item in data["items"] for v in item["variants"]
                                for key in catalog.MODELS if key in v))
+    if fingerprints:
+        catalog.check(cache.resolve() == cache, "Model cache must stay in the approved folder")
+        cache.mkdir(exist_ok=True)
 
     def fetch(path):
-        raw = catalog.read(site, path)
+        # Never assume a stable URL implies unchanged geometry. Only reuse bytes
+        # matching the fingerprint in this revision, even on a local cache hit.
+        expected = fingerprints.get(path)
+        raw = None
+        if expected:
+            try:
+                cached = catalog.read(cache, expected + ".sc")
+                if catalog.fingerprint(cached) == expected:
+                    raw = cached
+            except (OSError, ValueError):
+                pass
+        downloaded = raw is None
+        if downloaded:
+            raw = catalog.read(site, path)
+            if expected:
+                catalog.check(catalog.fingerprint(raw) == expected,
+                              f"{path} does not match the published SolidParts preview")
         try:
-            return raw, len(catalog.document(raw))
+            return raw, len(catalog.document(raw)), expected if downloaded else None
         except (ValueError, KeyError, TypeError, zipfile.BadZipFile, RuntimeError,
                 EOFError, zlib.error) as exc:
             raise ValueError(f"{path}: invalid SolidCraft design ({exc})") from exc
@@ -86,11 +105,16 @@ def download_models(site, data):
         # Limit pending downloads even on Python versions whose map eagerly queues all inputs.
         for start in range(0, len(paths), 16):
             batch = paths[start:start + 16]
-            for path, (raw, size) in zip(batch, pool.map(fetch, batch)):
+            for path, (raw, size, save) in zip(batch, pool.map(fetch, batch)):
                 total += len(raw)
                 expanded += size
                 catalog.check(total <= 256 * catalog.MIB and expanded <= 1024 * catalog.MIB,
                               "Catalog exceeds the sync size limit")
+                if save:
+                    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                        archive = Path(tmp) / "model.sc"
+                        archive.write_bytes(raw)
+                        archive.replace(cache / (save + ".sc"))
                 assets[path] = raw
     return assets
 
@@ -112,15 +136,17 @@ def sync(folder, *, site=None, plugins_dir=None, cli=None, disable=False):
             if current:
                 run("refresh", revision="")
             return revision
-        data = catalog.select(json.loads(source))
-        store = folder / "v1"
+        published = json.loads(source)
+        data = catalog.select(published)
+        store = folder / "v2"
         target = store / revision
         catalog.check(store.resolve() == store and target.resolve() == target,
                       "Catalog snapshots must stay in the approved folder")
         # Completed snapshots are immutable. Retry a failed activation without downloading again.
         if not target.is_dir():
             store.mkdir(parents=True, exist_ok=True)
-            assets = download_models(site, data)
+            fingerprints = catalog.model_fingerprints(published, required=site is None)
+            assets = download_models(site, data, fingerprints, folder / "solidparts-cache-v1")
             with tempfile.TemporaryDirectory(dir=store) as tmp:
                 staged = Path(tmp) / "snapshot"
                 staged.mkdir()

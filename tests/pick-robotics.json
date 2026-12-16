@@ -1,0 +1,5 @@
+{
+  "entry": "pick",
+  "params": {"category": "robotics/parts/joint-motors-stock"},
+  "expect": {"reply": {"result": {"part": "cycloid-back", "editable": true}}}
+}

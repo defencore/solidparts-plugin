@@ -49,6 +49,14 @@ fn offset(number: &Value) -> Result<usize> {
         .ok_or_else(damaged)
 }
 
+fn decompress(bytes: &[u8], size: usize) -> Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(size);
+    ruzstd::decoding::FrameDecoder::new()
+        .decode_all_to_vec(bytes, &mut output)
+        .map_err(|_| damaged())?;
+    Ok(output)
+}
+
 fn record(range: &Value) -> Result<Value> {
     read_record(offset(&range[0])?..offset(&range[1])?)
 }
@@ -68,6 +76,10 @@ fn family(params: &Value) -> Result<Value> {
     read_record(INDEX[index].1.clone())
 }
 
+fn source_url(part: &str, size: &str) -> Value {
+    json!(format!("https://solidparts.io/#part={part}&size={size}"))
+}
+
 fn variant<'a>(item: &'a Value, params: &'a Value) -> Result<(&'a str, Value)> {
     let size = params["size"]
         .as_str()
@@ -79,14 +91,52 @@ fn variant<'a>(item: &'a Value, params: &'a Value) -> Result<(&'a str, Value)> {
     Ok((size, record(range)?))
 }
 
+// The host discards the entire dialog patch if a hint exceeds 1024 bytes.
+// Keep complete fields on screen and retain the full data for MCP.
+fn specs_hint(selected: &Value) -> String {
+    let mut hint = ["specs", "fit"]
+        .iter()
+        .filter_map(|key| selected[*key].as_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if hint.is_empty() {
+        return "See SolidParts for the latest specifications.".into();
+    }
+    if hint.len() > 1024 {
+        const MORE: &str = "… Full specifications at solidparts.io.";
+        let end = hint
+            .match_indices(" · ")
+            .take_while(|(pos, _)| pos + MORE.len() <= 1024)
+            .last()
+            .map_or(0, |(pos, _)| pos);
+        hint.truncate(end);
+        hint.push_str(MORE);
+    }
+    hint
+}
+
 fn dialog(params: &Value) -> Result<Value> {
     let state = live::active()?;
     let mut fields = live::picker(params, &state)?;
     let mut params = params.clone();
-    if params[live::part_field(&params)] == "__new"
-        && params["fresh"].as_str().unwrap_or_default().is_empty()
+    let field = live::part_field(&params);
+    if fields[field]["choices"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
     {
-        params["fresh"] = fields["fresh"]["default"].clone();
+        return Ok(fields);
+    }
+    // Compute the dependent size list for the same fallback the host will
+    // show. Never substitute defaults in insert or other scripted commands.
+    if let Some(default) = fields[field].get("default") {
+        let field = field.to_owned();
+        params[field] = default.clone();
+    }
+    if let Some(choices) = fields["fresh"]["choices"].as_array() {
+        if !choices.iter().any(|c| c["const"] == params["fresh"]) {
+            params["fresh"] = fields["fresh"]["default"].clone();
+        }
     }
     let key = live::id(&params, &state)?;
     let (choices, selected) = if let Some(row) = state["changes"].get(key) {
@@ -117,14 +167,7 @@ fn dialog(params: &Value) -> Result<Value> {
         fields["method"] = json!({"hint":"Includes placements and native joints."});
     }
     if params["details"] == true {
-        let specs = selected["specs"].as_str().unwrap_or_default();
-        let fit = selected["fit"].as_str().unwrap_or_default();
-        let hint = [specs, fit]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        fields["details"] = json!({"hint": if hint.is_empty() {"See SolidParts for the latest specifications."} else {&hint}});
+        fields["details"] = json!({"hint": specs_hint(&selected)});
     }
     Ok(fields)
 }
@@ -193,7 +236,18 @@ fn model(params: &Value, inspect: bool) -> Result<Value> {
         (key.to_owned(), row[1].clone())
     } else {
         let item = family(params)?;
-        let (size, selected) = variant(&item, params)?;
+        let (size, mut selected) = variant(&item, params)?;
+        let title = item["choices"]
+            .as_array()
+            .ok_or_else(damaged)?
+            .iter()
+            .find(|s| s["const"] == size)
+            .and_then(|s| s["title"].as_str())
+            .ok_or_else(damaged)?;
+        let name = item["name"].as_str().ok_or_else(damaged)?;
+        selected["name"] = json!(format!("{name} · {title}"));
+        selected["category"] = item["category"].clone();
+        selected["source_url"] = source_url(part, size);
         (size.to_owned(), selected)
     };
     if !live::matches(selected["category"].as_str().unwrap_or_default(), category) {
@@ -287,6 +341,8 @@ impl exports::craft::plugin::entry::Guest for SolidParts {
             "refresh" => live::refresh(&params),
             "search" => search(&params),
             "sizes" => sizes(&params),
+            "match" => search::selection(&params),
+            "engineering" => search::engineering(&params),
             _ => Err(invalid("entry", "Unknown command.")),
         }?;
         Ok(result.to_string())
@@ -304,7 +360,12 @@ mod tests {
     fn dialogs_cover_all_families_and_show_the_right_modes() {
         for (key, range) in INDEX {
             let item = read_record(range.clone()).unwrap();
-            let params = json!({"part": key, "details": true});
+            let field = live::GROUPS
+                .iter()
+                .find(|(_, rows)| rows.iter().any(|(id, _)| id == key))
+                .unwrap()
+                .0;
+            let params = json!({(field): key, "details": true});
             let fields = dialog(&params).unwrap();
             let sizes = fields["size"]["choices"].as_array().unwrap();
             assert!(!sizes.is_empty() && sizes.len() <= 256, "{key}");
@@ -316,10 +377,8 @@ mod tests {
                 let id = entry["const"].as_str().unwrap();
                 let v = record(&item["variants"][id]).unwrap();
                 assert!(v["model"].is_array());
-                assert!(
-                    v["specs"].as_str().unwrap().len() + v["fit"].as_str().unwrap().len() + 4
-                        <= 1024
-                );
+                let hint = specs_hint(&v);
+                assert!(hint.len() <= 1024 && !hint.chars().any(char::is_control));
             }
         }
         let screw =
@@ -331,6 +390,15 @@ mod tests {
         let gear = dialog(&json!({"part":"spur-gear"})).unwrap();
         assert_eq!(gear["mode"]["visible"], false);
         assert!(bearing.get("details").is_none());
+    }
+
+    #[test]
+    fn long_specs_fit_the_dialog_without_truncating_the_model_data() {
+        let selected = json!({"specs":"Width 3 mm · Ø 8 mm", "fit":"Ø".repeat(600)});
+        let hint = specs_hint(&selected);
+        assert!(hint.starts_with("Width 3 mm · Ø 8 mm…"));
+        assert!(hint.len() <= 1024);
+        assert_eq!(selected["fit"], "Ø".repeat(600));
     }
 
     #[test]

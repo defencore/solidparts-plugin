@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 const BASE: &str = include_str!("../build/catalog.sha256");
 type Page<'a> = (&'a str, &'a [(&'a str, &'a str)]);
-const GROUPS: &[Page] = include!("../build/groups.rs");
+pub(super) const GROUPS: &[Page] = include!("../build/groups.rs");
 
 fn bad() -> PluginError {
     PluginError::Unsupported(
@@ -20,7 +20,7 @@ fn hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn slug(s: &str) -> bool {
+pub(super) fn slug(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -42,7 +42,7 @@ fn read(revision: &str, path: &str) -> Result<Vec<u8>> {
     if !hash(revision) {
         return Err(bad());
     }
-    files::read_file("catalog", &format!("v1/{revision}/{path}")).map_err(|_| bad())
+    files::read_file("catalog", &format!("v2/{revision}/{path}")).map_err(|_| bad())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -115,7 +115,6 @@ fn unpack_sizes(page: &Value, index: usize) -> Result<Value> {
 
 fn delta(revision: &str, source: Value, base: &Value) -> Result<Value> {
     let mut changes = json!({});
-    let mut absent = Vec::new();
     let mut fresh = 0;
     let mut sizes_by_family = Vec::new();
     let entries = source.as_object().ok_or_else(bad)?;
@@ -150,13 +149,20 @@ fn delta(revision: &str, source: Value, base: &Value) -> Result<Value> {
             };
         }
     }
-    for id in base.as_object().ok_or_else(bad)?.keys() {
-        if !entries.contains_key(id) {
-            absent.push(id);
+    // The hook cannot read files and has only 10M instructions. A page
+    // mask avoids parsing and sorting up to thousands of removed slugs.
+    let mut masks = json!({});
+    for &(field, rows) in GROUPS {
+        let mask: String = rows
+            .iter()
+            .map(|(id, _)| if entries.contains_key(*id) { '1' } else { '0' })
+            .collect();
+        if mask.contains('0') {
+            masks[field] = json!(mask);
         }
     }
     let mut settings = json!({"catalog":{
-        "base":BASE.trim(),"revision":revision,"changes":changes,"absent":absent
+        "base":BASE.trim(),"revision":revision,"changes":changes,"masks":masks
     }});
     for (page, rows) in sizes_by_family.chunks(PAGE_SIZE).enumerate() {
         settings[page_key(page * PAGE_SIZE)] = json!(rows);
@@ -188,8 +194,11 @@ pub fn refresh(params: &Value) -> Result<Value> {
     }
     if !rev.is_empty() {
         let source: Value = serde_json::from_slice(&read(rev, "menu.json")?).map_err(|_| bad())?;
-        let base: Value =
-            serde_json::from_slice(include_bytes!("../build/menu.json")).map_err(|_| bad())?;
+        let base: Value = serde_json::from_slice(&crate::decompress(
+            include_bytes!("../build/menu.zst"),
+            300_000,
+        )?)
+        .map_err(|_| bad())?;
         let settings = delta(rev, source, &base)?;
         for (key, value) in settings.as_object().ok_or_else(bad)? {
             user_storage::set(key, &value.to_string())?;
@@ -256,22 +265,19 @@ pub fn picker(params: &Value, state: &Value) -> Result<Value> {
         .iter()
         .find(|(key, _)| *key == field)
         .ok_or_else(bad)?;
-    // A replacement catalog can omit hundreds of bundled parts. Avoid
-    // scanning all omissions for every row of the visible page.
-    let absent: std::collections::BTreeSet<_> = state["absent"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let mask = state["masks"][field].as_str().map(str::as_bytes);
     let mut allowed: Vec<_> = rows
         .iter()
-        .filter_map(|(id, g)| (matches(g, category) && !absent.contains(id)).then_some(*id))
+        .enumerate()
+        .filter_map(|(i, (id, g))| {
+            (matches(g, category) && mask.is_none_or(|m| m.get(i) == Some(&b'1'))).then_some(*id)
+        })
         .collect();
     let mut patch = json!({});
     let arrivals = arrivals(state, category);
-    // Only materialize extra menu rows when New arrivals is selected.
-    let count = if params[field] == "__new" {
+    // A sync can remove every bundled part from this category. In that case
+    // the only choice is New arrivals, so it needs its menu immediately.
+    let count = if params[field] == "__new" || allowed.is_empty() {
         let choices: Vec<_> = arrivals
             .map(|(key, title)| json!({"const":key,"title":title}))
             .collect();
@@ -288,7 +294,19 @@ pub fn picker(params: &Value, state: &Value) -> Result<Value> {
         allowed.push("__new");
     }
     patch[field] = json!({"choices":allowed});
-    if count > 0 && params[field] != "__new" {
+    // After a category change the host still sends the old unfiltered
+    // page default. It applies our default only to an untouched field.
+    if let Some(first) = allowed.first() {
+        if !params[field]
+            .as_str()
+            .is_some_and(|id| allowed.contains(&id))
+        {
+            patch[field]["default"] = json!(first);
+        }
+    } else {
+        patch[field]["hint"] = json!("No parts on this page. Choose another category or page.");
+    }
+    if count > 0 && patch["fresh"].is_null() {
         patch[field]["hint"] = json!(format!("New arrivals · {count}. Search for “New” in Part."));
     }
     Ok(patch)
@@ -345,23 +363,36 @@ pub fn changed(row: &Value, params: &Value) -> Result<(Value, Option<Value>)> {
     Ok((Value::Array(choices), None))
 }
 
-pub fn search_index() -> Result<Option<Vec<u8>>> {
+pub fn catalog_file(path: &str) -> Result<Option<Vec<u8>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = path;
     #[cfg(target_arch = "wasm32")]
     if let Some(rev) = active()?["revision"].as_str() {
-        return read(rev, "search.json").map(Some);
+        return read(rev, path).map(Some);
     }
     Ok(None)
+}
+
+pub(super) fn available(state: &Value, part: &str) -> bool {
+    if state["revision"].is_null() || state["changes"].get(part).is_some() {
+        return true;
+    }
+    GROUPS.iter().any(|(field, rows)| {
+        rows.iter()
+            .position(|(id, _)| *id == part)
+            .is_some_and(|i| {
+                state["masks"][*field]
+                    .as_str()
+                    .is_none_or(|m| m.as_bytes().get(i) == Some(&b'1'))
+            })
+    })
 }
 
 pub fn rows(state: &Value, part: &str) -> Result<Option<Vec<Value>>> {
     let Some(rev) = state["revision"].as_str() else {
         return Ok(None);
     };
-    if !slug(part)
-        || state["absent"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id == part))
-    {
+    if !slug(part) || !available(state, part) {
         return Err(invalid("part", "Unknown component."));
     }
     #[cfg(target_arch = "wasm32")]
@@ -429,11 +460,43 @@ mod tests {
     }
 
     #[test]
+    fn category_switch_uses_the_first_available_family_and_its_sizes() {
+        for &(field, rows) in GROUPS {
+            let first = rows[0].0;
+            let Some(&(part, category)) = rows.iter().find(|(_, g)| !matches(rows[0].1, g)) else {
+                continue;
+            };
+            let old = json!({(field):first, "category":category});
+            let changed = crate::dialog(&old).unwrap();
+            let direct = crate::dialog(&json!({(field):part,"category":category})).unwrap();
+            assert_eq!(changed[field]["default"], part);
+            assert_eq!(changed["size"], direct["size"]);
+            assert!(direct[field].get("default").is_none());
+            assert_eq!(id(&old, &json!({})).unwrap(), first);
+        }
+    }
+
+    #[test]
+    fn empty_page_defaults_to_arrivals_only_when_available() {
+        let (field, rows) = GROUPS[0];
+        let params = json!({(field):rows[0].0, "category":rows[0].1});
+        let mut state = json!({"masks":{(field):"0".repeat(rows.len())}});
+        let empty = picker(&params, &state).unwrap();
+        assert!(empty[field].get("default").is_none());
+        assert_eq!(empty[field]["choices"], json!([]));
+        state["changes"] = json!({"new-family":["New part",rows[0].1,0]});
+        let changes = picker(&params, &state).unwrap();
+        assert_eq!(changes[field]["default"], "__new");
+        assert_eq!(changes["fresh"]["default"], "new-family");
+        assert_eq!(changes[field]["choices"], json!(["__new"]));
+    }
+
+    #[test]
     fn arrivals_hint_and_menu_follow_the_selected_category() {
         let state = json!({
             "fresh":["nut","pulley"],
             "changes":{"nut":["Nut","fastening/nuts"], "pulley":["Pulley","motion/pulleys"]},
-            "absent":["ball-bearing"]
+            "masks":{"part": GROUPS[0].1.iter().map(|(id,_)|if *id=="ball-bearing" {'0'} else {'1'}).collect::<String>()}
         });
         let mut params = json!({"category":"motion", "part":"spur-gear"});
         let patch = picker(&params, &state).unwrap();
@@ -465,7 +528,9 @@ mod tests {
             json!({"new":["Washer","fastening/washers",0]})
         );
         assert_eq!(unpack_sizes(&settings[page_key(0)], 0).unwrap(), family[2]);
-        assert_eq!(state["absent"], json!(["old"]));
+        assert!(!available(state, "old"));
+        assert!(available(state, "new"));
+        assert_eq!(state["masks"]["part"], "0".repeat(GROUPS[0].1.len()));
         assert!(delta("rev", json!({"../bad":family}), &old).is_err());
         assert!(
             picker(&json!({"category":"motion"}), state).unwrap()["part"]["choices"]

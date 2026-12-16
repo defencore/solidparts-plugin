@@ -46,7 +46,9 @@ def write_site(site, *, extra=False, broken=False):
                 archive.writestr("container.json", '{"format":"solidcraft-container/1"}')
                 model_data = dict(document, features=[]) if key == "broken" else document
                 archive.writestr("document.json", json.dumps(model_data))
-            variants.append(dict(m6, id=key, model=model, options={"Screw size": key.upper()},
+            fingerprint = catalog.fingerprint((site / model).read_bytes())
+            variants.append(dict(m6, id=key, model=model, preview=f"data/{part}/{fingerprint}.bin",
+                                 options={"Screw size": key.upper()},
                                  specs={**m6["specs"], "Thickness": thickness},
                                  seat={**m6["seat"], "Screw size": key.upper(), "Stack height": thickness}))
         return dict(washer, id=part, name=name, image=image, variants=variants)
@@ -130,6 +132,9 @@ def verify():
               "New family missing in search")
         check(any(i["id"] == "s6" and "model" in i["editable_modes"]
                   for i in call("sizes", part="sync-washer")["items"]), "New editable size missing")
+        hits = call("match", filters={"Thickness": "1.6 mm"}, part="sync-washer")
+        check(hits["total"] == 1 and hits["items"][0]["size"] == "s6", "Missing synced dimension index")
+        check(call("engineering", part="sync-washer")["part"] == "sync-washer", "Missing new family data")
         design = call("describe", part="sync-washer", size="s6")
         check(any(p["name"] == "Height" and p["editable"] and p["value"] == 1.6
                   for p in design["parameters"]), "Missing synced parameter defaults")
@@ -138,6 +143,8 @@ def verify():
         check(not call("sizes", part="flat-washer", query="m6-thick")["items"], "Unexpected size before sync")
         second = write_site(site, extra=True)
         sync(second)
+        hits = call("match", filters={"Thickness": {"min": 2, "unit": "mm"}})
+        check(hits["total"] == 1 and hits["items"][0]["size"] == "m6-thick", "Stale dimension index")
         check(not call("search", query="test-washer-11")["items"], "Stale synced family")
         # An agent must be able to edit a previously saved GUI insertion even
         # when its source family is absent from the new catalog.

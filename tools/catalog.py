@@ -6,6 +6,7 @@ import hashlib
 from http.client import HTTPException, HTTPSConnection
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,9 @@ import zipfile
 
 HOST = "solidparts.io"
 SITE_URL = f"https://{HOST}/"
-INDEX = "data/catalog.json"
+# The website reserves data/catalog.json for the smaller 1.0.5 plugin.
+# library.json has all designs, including robotics and CNC assemblies.
+INDEX = "data/library.json"
 MODELS = ("model", "kitModel", "seatModel")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MIB = 1024 * 1024
@@ -85,6 +88,66 @@ def asset(path, item, endings):
     return path
 
 
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def engineering(item, families):
+    """Keep the site's engineering data, without viewer meshes or animation frames."""
+    result = {key: item[key] for key in ("application", "principle", "order", "quote") if key in item}
+    if item.get("machine"):
+        result["machine"] = {k: item["machine"][k] for k in ("area", "drive", "application")}
+    if item.get("operation"):
+        cycle = item["operation"]
+        phases = cycle["phases"]
+        axes = []
+        identifiers = {a["key"] for a in cycle["axes"]}
+        check(isinstance(phases, list) and phases and all(isinstance(p, str) for p in phases)
+              and len(identifiers) == len(cycle["axes"]), f'{item["id"]}: invalid operation')
+        for axis in cycle["axes"]:
+            # The first value is the initial pose, then one endpoint per phase.
+            check(axis["kind"] in ("slider", "revolute") and isinstance(axis["values"], list)
+                  and len(axis["values"]) == len(phases) + 1 and all(map(number, axis["values"]))
+                  and ("driver" not in axis or axis["driver"] in identifiers and number(axis["ratio"])),
+                  f'{item["id"]}: invalid axis {axis["key"]}')
+            entry = {k: axis[k] for k in ("name", "key", "kind", "values", "driver", "ratio") if k in axis}
+            entry["unit"] = "mm" if axis["kind"] == "slider" else "deg"
+            axes.append(entry)
+        result["operation"] = {"phases": phases, "axes": axes}
+    if item.get("bom"):
+        # Keep each direct line and its order reference. The same component may
+        # be purchased in different cuts, or used inside a separate subassembly.
+        rows = []
+        for row in item["bom"]:
+            part = row["item"]
+            quantity = row["quantity"]
+            check(part in families and type(quantity) is int and quantity > 0,
+                  f'{item["id"]}: invalid component or quantity for {part}')
+            stock = families[part]
+            supply = ("build" if stock.get("bom") else "quote" if stock.get("quote") else
+                      "make" if stock["source"] == "Custom" else "buy")
+            entry = {"part": part, "name": stock["name"], "quantity": quantity, "supply": supply}
+            order = row.get("order") or stock.get("order")
+            if row.get("variant") is not None:
+                variant = next((v for v in stock["variants"] if v["id"] == row["variant"]), None)
+                check(variant is not None, f'{item["id"]}: unknown size for {part}')
+                entry["size"] = row["variant"]
+                # Mirror the website's purchase list only for a known size.
+                if supply == "buy" and not order:
+                    options = variant["options"]
+                    if options.get("Thread"):
+                        designation = " × ".join(filter(None, (options["Thread"], options.get("Length"))))
+                    else:
+                        designation = " · ".join(f"{k} {v}" for k, v in options.items())
+                    order = " ".join(filter(None, (stock.get("standard"), designation)))
+            if order:
+                entry["order"] = order
+            entry.update({k: row[k] for k in ("code", "note") if k in row})
+            rows.append(entry)
+        result["bom"] = rows
+    return result
+
+
 def select(data):
     groups = data["groups"]
     categories = unique(groups, "group", re.compile(SLUG.pattern + "(/" + SLUG.pattern + ")*"))
@@ -92,6 +155,7 @@ def select(data):
         check(group["parent"] == group["id"].rpartition("/")[0] and
               group["parent"] in categories | {""} and group["name"], "Invalid category")
     unique(data["items"], "item")
+    families = {item["id"]: item for item in data["items"]}
     items = []
     for source in data["items"]:
         key = source["id"]
@@ -99,6 +163,8 @@ def select(data):
             "id", "name", "description", "source", "standard", "keywords", "group", "image")}
         check(item["group"] in categories | {""} and item["name"], f"Invalid item: {key}")
         asset(item["image"], key, (".png", ".webp", ".jpg"))
+        if info := engineering(source, families):
+            item["engineering"] = info
         unique(source["variants"], f"{key} size")
         item["variants"] = []
         for variant in source["variants"]:
@@ -111,9 +177,35 @@ def select(data):
             for field in MODELS:
                 if field == "model" or field in variant:
                     config[field] = asset(variant[field], key, ".sc")
+            if variant.get("shafts"):
+                config["shafts"] = []
+                for shaft in variant["shafts"]:
+                    check(number(shaft["nominal"]) and shaft["nominal"] > 0
+                          and all(number(d) and d > 0 for d in shaft["diameters"]),
+                          f"{key}: invalid shaft dimension")
+                    config["shafts"].append({k: shaft[k] for k in ("port", "bore", "nominal", "diameters")})
             item["variants"].append(config)
         items.append(item)
     return {"groups": groups, "items": items}
+
+
+def model_fingerprints(published, *, required=True):
+    """Primary archives only. Kits and seat tools have no preview of their own."""
+    result = {}
+    for item in published["items"]:
+        for variant in item["variants"]:
+            if "preview" not in variant and not required:
+                continue
+            path = variant["model"]
+            digest = Path(variant.get("preview", "")).stem
+            check(re.fullmatch("[0-9a-f]{20}", digest) and result.setdefault(path, digest) == digest,
+                  f"{path}: missing, invalid or inconsistent SolidParts preview fingerprint")
+    return result
+
+
+def fingerprint(raw):
+    # SolidParts tools/meshes.mjs uses the versioned SHA-256 prefix of the archive.
+    return hashlib.sha256(b"obj-v5" + raw).hexdigest()[:20]
 
 
 def document(raw):
@@ -180,14 +272,24 @@ def build(site, out, index_only=False, cache=None, source_catalog=None):
         # The site flattens catalog/<group>/<part>/ into data/<part>/.
         # Only use paths and identifiers validated by select().
         paths = {}
+        models = set()
         for item in catalog["items"]:
             paths[item["image"]] = item["group"]
             for size in item["variants"]:
+                models.add(size["model"])
                 paths.update({size[k]: item["group"] for k in MODELS if k in size})
 
         def fetch(path):
             if source_catalog is not None:
-                return read(source_catalog, Path(paths[path]) / path.removeprefix("data/"))
+                try:
+                    return read(source_catalog, Path(paths[path]) / path.removeprefix("data/"))
+                except FileNotFoundError:
+                    # The site builds linked CNC and robotics models during deployment.
+                    # Only fetch missing primary models, whose preview fingerprints
+                    # we verify below. Keep the checkout authoritative for other files.
+                    if path not in models:
+                        raise
+                    return read(site, path)
             target = cache / digest / path if cache else None
             if target and target.is_file():
                 return read(cache / digest, path)
@@ -211,14 +313,9 @@ def build(site, out, index_only=False, cache=None, source_catalog=None):
                 check(total <= 256 * MIB, "Catalog assets exceed the build size limit")
                 assets[path] = raw
         if source_catalog is not None:
-            # SolidParts tools/meshes.mjs names each preview with the versioned
-            # SHA-256 prefix of the native design. Reject a different deployment.
-            for item in published["items"]:
-                for size in item["variants"]:
-                    path = size["model"]
-                    fingerprint = hashlib.sha256(b"obj-v5" + assets[path]).hexdigest()[:20]
-                    check(Path(size["preview"]).stem == fingerprint,
-                          f"{path} does not match the published SolidParts preview")
+            for path, expected in model_fingerprints(published).items():
+                check(fingerprint(assets[path]) == expected,
+                      f"{path} does not match the published SolidParts preview")
         if read(site, INDEX, 16 * MIB) != source:
             raise CatalogChanged("The catalog changed during the build. Retry.")
         images = out / "images"

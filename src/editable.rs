@@ -113,7 +113,13 @@ fn remap(key: &str, v: &mut Value, prefix: &str, names: &Names, ids: &Ids) -> Re
             }
         }
         Value::Object(obj) => {
+            let world = obj.get("type").and_then(Value::as_str) == Some("world");
             for (field, value) in obj {
+                // A world axis is a literal X, Y or Z, even in models with
+                // a user parameter of the same name (e.g. V-slot carriages).
+                if world && field == "axis" {
+                    continue;
+                }
                 remap(field, value, prefix, names, ids)?;
             }
         }
@@ -312,6 +318,15 @@ mod tests {
         assert_eq!(f["name"], "Length");
         assert_eq!(f["body"], "SP3_Pin");
         assert!(f.get("id").is_none() && f.get("param_names").is_none());
+    }
+
+    #[test]
+    fn world_axis_and_user_dimension_can_share_a_name() {
+        let names = Names::from([("Z".into(), "SP1_Z".into())]);
+        let mut f = json!({"axis":{"type":"world","axis":"Z"},"offset":"Z / 2"});
+        remap("", &mut f, "SP1_", &names, &Ids::new()).unwrap();
+        assert_eq!(f["axis"]["axis"], "Z");
+        assert_eq!(f["offset"], "SP1_Z / 2");
     }
 
     #[test]

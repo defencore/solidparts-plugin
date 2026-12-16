@@ -146,9 +146,12 @@ fn joint(
     Ok(args)
 }
 
-fn link(l: &Value, ids: &Ids, names: &Names) -> Result<(&'static str, Value)> {
+fn link(l: &Value, ids: &Ids, names: &Names, source: &[Value]) -> Result<(&'static str, Value)> {
     let mut args = json!({"a":mapped(ids,&l["a"])?, "b":mapped(ids,&l["b"])?});
     let coupling = &l["coupling"];
+    if coupling["reverse"] == true {
+        args["reverse"] = json!(true);
+    }
     let command = match coupling["type"].as_str() {
         Some("gear") => {
             args["ra"] = expression(&coupling["ra"], names)?;
@@ -165,8 +168,24 @@ fn link(l: &Value, ids: &Ids, names: &Names) -> Result<(&'static str, Value)> {
             "joint.screw"
         }
         None if coupling.is_null() => {
-            args["ratio"] = json!(l["ratio"].as_f64().ok_or_else(damaged)?);
-            args["offset"] = json!(l["offset"].as_f64().ok_or_else(damaged)?.to_degrees());
+            // The document stores mm and radians. joint.motion_link uses mm
+            // and degrees. Its slope has units of follower / driver, while
+            // the offset has units of the follower only.
+            let scale = |side: &str| -> Result<f64> {
+                let joint = source
+                    .iter()
+                    .find(|j| j["id"] == l[side])
+                    .ok_or_else(damaged)?;
+                match joint["kind"].as_str() {
+                    Some("slider") => Ok(1.),
+                    Some("revolute") => Ok(1_f64.to_degrees()),
+                    _ => Err(damaged()),
+                }
+            };
+            let output = scale("b")?;
+            args["ratio"] =
+                json!(l["ratio"].as_f64().ok_or_else(damaged)? * (output / scale("a")?));
+            args["offset"] = json!(l["offset"].as_f64().ok_or_else(damaged)? * output);
             "joint.motion_link"
         }
         _ => return Err(damaged()),
@@ -269,7 +288,7 @@ pub(super) fn apply(
         }
     }
     for l in assembly["links"].as_array().into_iter().flatten() {
-        let (id, args) = link(l, &ids, names)?;
+        let (id, args) = link(l, &ids, names, source)?;
         solve(id, &args)?;
     }
     Ok(Value::Array(joints))
@@ -347,18 +366,39 @@ mod tests {
     }
 
     #[test]
+    fn motion_links_convert_both_joint_units() {
+        let source = [
+            json!({"id":2,"kind":"slider"}),
+            json!({"id":3,"kind":"revolute"}),
+        ];
+        let ids = Ids::from([(2, 42), (3, 43)]);
+        let forward = json!({"a":2,"b":3,"ratio":0.125,"offset":std::f64::consts::FRAC_PI_2});
+        let (_, turn) = link(&forward, &ids, &Names::new(), &source).unwrap();
+        assert!((turn["ratio"].as_f64().unwrap() * std::f64::consts::TAU * 2. - 90.).abs() < 1e-9);
+        assert_eq!(turn["offset"], 90.);
+        let reverse = json!({"a":3,"b":2,"ratio":8.,"offset":2.5});
+        let (_, travel) = link(&reverse, &ids, &Names::new(), &source).unwrap();
+        assert!((travel["ratio"].as_f64().unwrap() * 90. - 4. * std::f64::consts::PI).abs() < 1e-9);
+        assert_eq!(travel["offset"], 2.5);
+    }
+
+    #[test]
     fn links_use_only_new_joint_ids_and_allowlisted_commands() {
         let mut src = json!({"a":2,"b":11,"coupling":{"type":"gear","ra":10,"rb":"Module * 20","internal":true}});
         let ids = Ids::from([(2, 141), (11, 142)]);
         let names = Names::from([("Module".into(), "SP5_Module".into())]);
-        let (id, args) = link(&src, &ids, &names).unwrap();
+        let (id, args) = link(&src, &ids, &names, &[]).unwrap();
         assert_eq!(id, "joint.gear");
         assert_eq!(
             args,
             json!({"a":141,"b":142,"ra":10,"rb":"SP5_Module * 20","internal":true})
         );
-        assert!(link(&src, &Ids::new(), &names).is_err());
+        assert!(link(&src, &Ids::new(), &names, &[]).is_err());
+        src["coupling"] = json!({"type":"screw","pitch":20,"reverse":true});
+        let (id, args) = link(&src, &ids, &names, &[]).unwrap();
+        assert_eq!(id, "joint.screw");
+        assert_eq!(args, json!({"a":141,"b":142,"pitch":20,"reverse":true}));
         src["coupling"]["type"] = json!("delete");
-        assert!(link(&src, &ids, &names).is_err());
+        assert!(link(&src, &ids, &names, &[]).is_err());
     }
 }

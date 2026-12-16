@@ -1,0 +1,5 @@
+{
+  "entry": "insert",
+  "params": {"part": "v-slot-carriage", "size": "s220-80-70", "require_editable": true},
+  "expect": {"reply": {"result": {"part": "v-slot-carriage", "size": "s220-80-70", "editable": true}}}
+}

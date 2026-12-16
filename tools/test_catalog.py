@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,7 @@ import zipfile
 import zstandard
 
 import catalog
+import feed
 
 
 def write_design(path, marker, extra=False):
@@ -54,6 +56,8 @@ class CatalogTests(unittest.TestCase):
                      for name in ("short", "long", "tool", "kit")}
 
     def test_offsets_and_assets(self):
+        # The site still publishes a reduced catalog for plugin 1.0.5.
+        (self.site / "data/catalog.json").write_text('{"items":[]}')
         catalog.build(self.site, self.out)
         frames = (self.out / "models.bin").read_bytes()
         index = json.loads((self.out / "catalog.json").read_bytes())
@@ -71,6 +75,63 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(block[offset:offset + size], self.docs[name])
         self.assertEqual((self.out / "images/pin.webp").read_bytes(), b"original image")
 
+    def test_engineering_snapshot_retains_cycle_and_keeps_describe_compact(self):
+        self.item.update(application="Guide", operation={
+            "phases": ["Extend", "Return"],
+            "axes": [{"name": "Travel", "key": "x", "kind": "slider",
+                      "values": [0, 8, 0], "bodies": ["Carriage"]}]})
+        self.item["variants"][0]["shafts"] = [
+            {"port": "hub", "bore": "Bore", "nominal": 8, "diameters": [6, 8]}]
+        data = catalog.select(self.source)
+        staging = self.site / "snapshot"
+        staging.mkdir()
+        feed.write_snapshot(staging, data, lambda path: (self.site / path).read_bytes())
+        info = json.loads((staging / "engineering-pin.json").read_bytes())
+        self.assertEqual(info, data["items"][0]["engineering"])
+        axis = info["operation"]["axes"][0]
+        self.assertEqual((axis["unit"], axis["values"]), ("mm", [0, 8, 0]))
+        self.assertNotIn("bodies", axis)
+        row, details = json.loads((staging / "parts-pin.json").read_bytes())[0]
+        self.assertEqual(row["shafts"][0]["bore"], "Bore")
+        self.assertNotIn("operation", details)
+        self.item["operation"]["axes"][0]["values"].pop()
+        with self.assertRaisesRegex(ValueError, "invalid axis"):
+            catalog.select(self.source)
+
+    def test_purchase_references_match_the_selected_size(self):
+        sizes = [
+            {"id": "m6-20", "options": {"Thread": "M6", "Length": "20 mm"}},
+            {"id": "m6", "options": {"Thread": "M6"}},
+            {"id": "608", "options": {"Bore": "8 mm", "Width": "7 mm"}},
+            {"id": "default", "options": {}},
+        ]
+        stock = dict(self.item, variants=sizes, standard="STD")
+        assembly = {"id": "jig", "bom": [
+            {"item": "pin", "quantity": 1, "variant": v["id"]} for v in sizes
+        ] + [{"item": "pin", "quantity": 1}]}
+        rows = catalog.engineering(assembly, {"pin": stock})["bom"]
+        self.assertEqual([r.get("order") for r in rows], [
+            "STD M6 × 20 mm", "STD M6", "STD Bore 8 mm · Width 7 mm", "STD", None])
+        self.assertNotIn("size", rows[-1])
+
+    def test_bom_resolves_references_without_guessing_sizes(self):
+        families = {"pin": dict(self.item, order="stock"),
+                    "frame": {"name": "Frame", "source": "Custom", "quote": True}}
+        assembly = {"id": "jig", "bom": [
+            {"item": "pin", "quantity": 2, "variant": "short", "code": "A", "order": "cut"},
+            {"item": "pin", "quantity": 1},
+            {"item": "frame", "quantity": 1}]}
+        cut, stock, frame = catalog.engineering(assembly, families)["bom"]
+        self.assertEqual(cut, {"part": "pin", "size": "short", "quantity": 2, "code": "A",
+                               "name": "Pin", "order": "cut", "supply": "buy"})
+        self.assertEqual(stock["order"], "stock")
+        self.assertNotIn("size", stock)
+        self.assertEqual(frame["supply"], "quote")
+        for change in ({"variant": "unknown"}, {"item": "bogus"}, {"quantity": 0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                catalog.engineering({"id": "jig", "bom": [dict(assembly["bom"][0], **change)]},
+                                    families)
+
     @patch.object(catalog, "CHUNK", 1)
     def test_large_documents_have_separate_frames(self):
         catalog.build(self.site, self.out)
@@ -79,11 +140,14 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(second["model"][0], first["model"][1])
         self.assertEqual(second["model"][2], 0)
 
-    def test_deployed_sources_match_the_published_index(self):
+    def publish_fingerprints(self):
         for size in self.item["variants"]:
             data = (self.site / size["model"]).read_bytes()
             size["preview"] = "data/pin/" + hashlib.sha256(b"obj-v5" + data).hexdigest()[:20] + ".bin"
         self.index.write_text(json.dumps(self.source))
+
+    def test_deployed_sources_match_the_published_index(self):
+        self.publish_fingerprints()
         catalog.build(self.site, self.out)
         root = self.site / "checkout/catalog"
         (root / "parts").mkdir(parents=True)
@@ -95,6 +159,19 @@ class CatalogTests(unittest.TestCase):
         write_design(target / "short.sc", "changed")
         with self.assertRaisesRegex(ValueError, "does not match"):
             catalog.build(self.site, output, source_catalog=root)
+
+    def test_deployed_site_supplies_only_missing_fingerprinted_models(self):
+        self.publish_fingerprints()
+        checkout = self.site / "checkout/catalog"
+        target = shutil.copytree(self.folder, checkout / "parts/pin")
+        (target / "long.sc").unlink()
+        catalog.build(self.site, self.out, source_catalog=checkout)
+        write_design(self.folder / "long.sc", "wrong deployment")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            catalog.build(self.site, self.out, source_catalog=checkout)
+        (target / "tool.sc").unlink()
+        with self.assertRaises(FileNotFoundError):
+            catalog.build(self.site, self.out, source_catalog=checkout)
 
     def test_digest_does_not_require_assets(self):
         (self.folder / "tool.sc").unlink()

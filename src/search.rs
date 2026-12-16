@@ -1,12 +1,37 @@
 //! Shared catalog queries for scripts and MCP clients.
 
-use super::{damaged, family, invalid, offset, Result};
+use super::{damaged, decompress, family, invalid, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const FAMILIES: &[u8] = include_bytes!("../build/search.json");
+const FAMILIES: &[u8] = include_bytes!("../build/search.zst");
 const CATEGORIES: &[u8] = include_bytes!("../build/categories.json");
-const SIZE_INDEX: &[u8] = include_bytes!("../build/sizes.json");
+type Frame = [usize; 3];
+const FRAMES: &[(&str, Frame, Frame)] = include!("../build/frames.rs");
+const ENGINEERING: &[u8] = include_bytes!("../build/engineering.bin");
+
+fn frames(part: &str) -> Result<(&str, Frame, Frame)> {
+    FRAMES
+        .binary_search_by_key(&part, |row| row.0)
+        .map(|index| FRAMES[index])
+        .map_err(|_| invalid("part", "Unknown component."))
+}
+
+fn unpack(data: &[u8], [start, end, length]: Frame) -> Result<Value> {
+    let bytes = decompress(data.get(start..end).ok_or_else(damaged)?, length)?;
+    serde_json::from_slice(&bytes).map_err(|_| damaged())
+}
+
+fn index(path: &str, bundled: &[u8]) -> Result<Vec<u8>> {
+    match crate::live::catalog_file(path)? {
+        Some(bytes) => Ok(bytes),
+        None => decompress(bundled, 768 * 1024),
+    }
+}
+
+mod engineering;
+#[cfg(target_arch = "wasm32")]
+pub(super) use engineering::{engineering, selection};
 const SIZES: &[u8] = include_bytes!("../build/sizes.bin");
 
 fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
@@ -20,6 +45,11 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn page(params: &Value, rows: Vec<Value>) -> Result<Value> {
+    page_with(params, rows, |row| row)
+}
+
+// Defer JSON construction until after pagination for broad dimensional matches.
+fn page_with<T>(params: &Value, rows: Vec<T>, render: impl Fn(T) -> Value) -> Result<Value> {
     let limit = params
         .get("limit")
         .map_or(Some(20), Value::as_u64)
@@ -34,6 +64,7 @@ fn page(params: &Value, rows: Vec<Value>) -> Result<Value> {
         .into_iter()
         .skip(start.min(total as u64) as usize)
         .take(limit as usize)
+        .map(render)
         .collect();
     let mut result = json!({"total": total, "items": items});
     if start.saturating_add(limit) < total as u64 {
@@ -45,8 +76,7 @@ fn page(params: &Value, rows: Vec<Value>) -> Result<Value> {
 type FamilyRow = (String, Value, Value);
 
 fn families() -> Result<Vec<FamilyRow>> {
-    let downloaded = crate::live::search_index()?;
-    serde_json::from_slice(downloaded.as_deref().unwrap_or(FAMILIES)).map_err(|_| damaged())
+    serde_json::from_slice(&index("search.json", FAMILIES)?).map_err(|_| damaged())
 }
 
 pub(super) fn categories(params: &Value) -> Result<Value> {
@@ -230,23 +260,14 @@ pub(super) fn sizes(params: &Value) -> Result<Value> {
             .collect::<Vec<_>>()
     } else {
         let item = family(params)?;
-        let index: Value = serde_json::from_slice(SIZE_INDEX).map_err(|_| damaged())?;
-        let range = &index[part];
-        let frame = SIZES
-            .get(offset(&range[0])?..offset(&range[1])?)
-            .ok_or_else(damaged)?;
-        let mut bytes = Vec::with_capacity(offset(&range[2])?);
-        ruzstd::decoding::FrameDecoder::new()
-            .decode_all_to_vec(frame, &mut bytes)
-            .map_err(|_| damaged())?;
-        let mut variants: Value = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+        let mut variants = unpack(SIZES, frames(part)?.1)?;
         let mut rows = Vec::new();
         // Reuse the exact IDs, display labels and ordering of the native size selector.
         for choice in item["choices"].as_array().ok_or_else(damaged)? {
             let id = choice["const"].as_str().ok_or_else(damaged)?;
             let title = choice["title"].as_str().ok_or_else(damaged)?;
             let mut row = variants.get_mut(id).ok_or_else(damaged)?.take();
-            row["source_url"] = crate::record(&item["variants"][id])?["source_url"].take();
+            row["source_url"] = crate::source_url(part, id);
             row["id"] = json!(id);
             row["title"] = json!(title);
             rows.push(row);

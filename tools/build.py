@@ -1,6 +1,7 @@
 """Generate a native, illustrated SolidCraft dialog and package the tested component."""
 
 import argparse
+from collections import Counter
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -45,7 +46,7 @@ def classify_models(items):
     for item in items:
         for variant in item["variants"]:
             feed.classify(variant, load)
-    (BUILD / "menu.json").write_bytes(compact(feed.menu(items)))
+    (BUILD / "menu.zst").write_bytes(zstandard.ZstdCompressor(level=12).compress(compact(feed.menu(items))))
 
 
 def make_index(items):
@@ -63,9 +64,18 @@ def make_index(items):
         choices = list(sizes(item))
         variants = {}
         for variant in item["variants"]:
-            variants[variant["id"]] = store(feed.details(item, variant))
+            # Initializing the Wasm data segments counts against the dialog's
+            # fuel budget. Store the family name and category once. The size
+            # title is already in choices and its URL follows from the IDs.
+            details = feed.details(item, variant)
+            for key in ("category", "name", "source_url"):
+                del details[key]
+            if not details["assembly_modes"]:
+                del details["assembly_modes"]
+            variants[variant["id"]] = store({k: v for k, v in details.items() if v is not None})
         index[item["id"]] = store({
-            "description": item["description"],
+            "name": item["name"],
+            "category": item["group"],
             "choices": choices,
             "variants": variants,
         })
@@ -84,21 +94,22 @@ def make_index(items):
 
 def pictures(catalog):
     paths = {}
+    originals = {i["id"]: BUILD / "images" / (i["id"] + Path(i["image"]).suffix)
+                 for i in catalog["items"]}
     # Paths repeat in every part and category choice. Keep them short so
     # the full illustrated dialog and agent schemas fit in 128 KiB.
-    (PACKAGE / "p").mkdir(exist_ok=True)
     for key, group in enumerate(covers.picture_groups(catalog)):
-        images = [BUILD / "images" / (item["id"] + Path(item["image"]).suffix) for item in group]
+        images = [originals[item["id"]] for item in group]
+        name = f"{key:x}.png"
         if len(group) == 1:
-            name = f"p/{key}.png"
             with Image.open(images[0]) as source:
                 source.thumbnail((320, 320), Image.Resampling.LANCZOS)
                 source.save(PACKAGE / name, "PNG")
         else:
-            name = covers.montage(PACKAGE, key, images)
+            covers.montage(PACKAGE, f"{key:x}", images)
         for item in group:
             paths[item["id"]] = name
-    return paths
+    return paths, originals
 
 
 def part_pages(items):
@@ -110,11 +121,22 @@ def part_pages(items):
         branches.setdefault(item["group"].split("/")[0], []).append(item)
     pages = [[]]
     for branch in branches.values():
-        for start in range(0, len(branch), limit):
-            chunk = branch[start:start + limit]
-            if len(pages[-1]) + len(chunk) > limit:
-                pages.append([])
-            pages[-1].extend(chunk)
+        # A large branch such as CNC includes several product lines. Only split
+        # a leaf across pages when that leaf itself exceeds SolidCraft's limit.
+        if len(pages[-1]) + len(branch) > limit and pages[-1]:
+            pages.append([])
+        first = len(pages) - 1
+        leaves = {}
+        for item in branch:
+            leaves.setdefault(item["group"], []).append(item)
+        for leaf in leaves.values():
+            for start in range(0, len(leaf), limit):
+                chunk = leaf[start:start + limit]
+                page = next((p for p in pages[first:] if len(p) + len(chunk) <= limit), None)
+                if page is None:
+                    pages.append(chunk)
+                else:
+                    page.extend(chunk)
     order = {item["id"]: index for index, item in enumerate(items)}
     return {("part" if n == 1 else f"part_{n}"): sorted(page, key=lambda i: order[i["id"]])
             for n, page in enumerate(pages, 1)}
@@ -122,27 +144,34 @@ def part_pages(items):
 
 def picker_fields(catalog):
     parts = []
-    images = pictures(catalog)
+    images, originals = pictures(catalog)
+    names = Counter(item["name"] for item in catalog["items"])
     for item in catalog["items"]:
-        groups = item["group"].split("/")
-        ancestors = ["/".join(groups[:n + 1]) for n in range(len(groups))]
-        title = " · ".join(filter(None, (item["name"], item.get("standard"))))
-        parts.append(choice(item["id"], title, **{
-            "x-solidcraft-image": images[item["id"]],
-            "x-solidcraft-when": {"field": "category", "in": ["all", *ancestors]},
-        }))
-    categories = covers.choices(catalog, parts, PACKAGE)
+        title = item["name"]
+        standard = item.get("standard") or ""
+        if names[title] > 1 or standard.startswith(("ISO ", "DIN ", "EN ")):
+            title += " · " + (standard or item["id"])
+        parts.append(choice(item["id"], title, **{covers.IMAGE: images[item["id"]]}))
+    categories = covers.choices(catalog, parts, PACKAGE, originals)
     fields = {"category": field("Category", default="all", oneOf=categories)}
     options = {part["const"]: part for part in parts}
     pages = part_pages(catalog["items"])
-    # Show the page selector only when the chosen category actually spans pages.
-    sections = {key: sorted({category for item in page
-                             for category in options[item["id"]]["x-solidcraft-when"]["in"]})
-                for key, page in pages.items()}
+    # The dialog hook filters the visible page from groups.rs. Repeating
+    # ancestry in every row alone would cost over 95 KiB. The page selector
+    # itself only appears when a category actually spans multiple pages.
+    sections = {}
+    for key, page in pages.items():
+        paths = {"all"}
+        for item in page:
+            path = item["group"]
+            while path:
+                paths.add(path)
+                path = path.rpartition("/")[0]
+        sections[key] = sorted(paths)
     shared = [c["const"] for c in categories if sum(c["const"] in s for s in sections.values()) > 1]
     if shared:
         choices = [choice(key, f"{n} · {len(page)} parts", **{
-            "x-solidcraft-when": {"field": "category", "in": sections[key]},
+            "x-solidcraft-when": {"field": "category", "in": [g for g in sections[key] if g in shared]},
         }) for n, (key, page) in enumerate(pages.items(), 1)]
         fields["page"] = field("Page", default="part", oneOf=choices, **{
             "x-solidcraft-visible-when": {"field": "category", "in": shared},
@@ -224,9 +253,9 @@ def manifest(catalog, version):
     return {
         "id": "solidparts", "name": "SolidParts", "version": version,
         "min_host_version": "0.63.0",
-        "description": (f"{parts} illustrated families and {sizes_count} sizes offline. "
-                        "Search parts and mechanisms, inspect sizes and describe inputs before inserting. "
-                        "Edit via instances, parameters and configure. "
+        "description": (f"{parts} families and {sizes_count} sizes offline. "
+                        "Match dimensions, read bills of materials and preview motion through MCP. "
+                        "Insert parts, edit parameters and drive mechanisms. "
                         "Optional sync reads a SolidParts folder."),
         "updates": {"github": "defencore/solidparts-plugin"},
         "capabilities": ["commands@0.2", "dialog@0.1", "user-storage@0.1"],
@@ -292,7 +321,9 @@ def build(version, cli):
     with zipfile.ZipFile(ARCHIVE, "w") as archive:
         for path in sorted(PACKAGE.rglob("*")):
             relative = path.relative_to(PACKAGE)
-            if path.is_file() and relative.parts[0] != "tests":
+            # Exclude Finder metadata and test fixtures from the 256-file allowance.
+            if path.is_file() and (relative.as_posix() in {"plugin.json", "solidparts.wasm", "solidparts.svg"}
+                                   or (path.suffix == ".png" and relative.parts[0] != "tests")):
                 info = zipfile.ZipInfo(relative.as_posix())
                 archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     smoke.run_cli(cli, "plugin", "check", ARCHIVE, cwd=ROOT)
